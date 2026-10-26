@@ -1,0 +1,575 @@
+<title>Feed Reader 負荷検証</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=M+PLUS+1p:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* 計器盤: 上に条件と計測値、下に実物のタイムライン。数値は等幅で揃える */
+:root {
+  --bg: #F4F6F9; --panel: #FFFFFF; --line: #DCE1E9; --line-soft: #E9EDF2;
+  --fg: #141B27; --sub: #5A6577; --faint: #8A94A6;
+  --accent: #2F6BFF; --accent-soft: #E7EEFF;
+  --good: #1F8A55; --warn: #B7791F; --bad: #C53B32;
+  --font-body: "M PLUS 1p", "Hiragino Sans", "Yu Gothic UI", system-ui, sans-serif;
+  --font-num: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --r: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0E121A; --panel: #151B26; --line: #2A3242; --line-soft: #222A38;
+    --fg: #E6EAF1; --sub: #A0AABB; --faint: #6E7889;
+    --accent: #7EA2FF; --accent-soft: #1F2C4A;
+    --good: #4CC38A; --warn: #E2B04A; --bad: #F07A70;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0E121A; --panel: #151B26; --line: #2A3242; --line-soft: #222A38;
+  --fg: #E6EAF1; --sub: #A0AABB; --faint: #6E7889;
+  --accent: #7EA2FF; --accent-soft: #1F2C4A;
+  --good: #4CC38A; --warn: #E2B04A; --bad: #F07A70;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 14px; line-height: 1.6; }
+.wrap { max-width: 1440px; margin: 0 auto; padding-inline: clamp(16px, 3vw, 32px); padding-block: 24px 48px; display: grid; gap: 16px; }
+header h1 { margin: 0; font-size: 22px; font-weight: 700; text-wrap: balance; }
+header p { margin: 4px 0 0; color: var(--sub); font-size: 13px; max-width: 72ch; }
+.top { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 860px) { .top { grid-template-columns: minmax(0, 1fr); } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; min-width: 0; }
+.panel h2 { margin: 0 0 12px; font-size: 13px; font-weight: 700; letter-spacing: .04em; color: var(--sub); }
+form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+.f { display: grid; gap: 3px; min-width: 0; align-content: start; }
+.f label { font-size: 12px; color: var(--sub); }
+.f input { width: 100%; font: 500 13px var(--font-num); color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; }
+.f input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.f small { font-size: 11px; color: var(--faint); }
+.f.wide { grid-column: 1 / -1; }
+.actions { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+button { font: 500 12.5px var(--font-body); color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px; cursor: pointer; }
+button:hover { border-color: var(--faint); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); font-weight: 700; }
+.ops { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px; background: var(--line-soft); border: 1px solid var(--line-soft); border-radius: 8px; overflow: hidden; }
+@media (max-width: 1180px) { .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .metrics { grid-template-columns: minmax(0, 1fr); } }
+.m { background: var(--panel); padding: 10px 12px; display: grid; gap: 2px; align-content: start; }
+.m .k { font-size: 11.5px; color: var(--sub); }
+.m .v { font: 600 20px/1.2 var(--font-num); font-variant-numeric: tabular-nums; }
+.m .v small { font-size: 12px; font-weight: 400; color: var(--sub); margin-left: 2px; }
+.m .n { font-size: 11px; color: var(--faint); }
+.m[data-s="good"] .v { color: var(--good); }
+.m[data-s="warn"] .v { color: var(--warn); }
+.m[data-s="bad"] .v { color: var(--bad); }
+.log { margin-top: 12px; font: 12px/1.7 var(--font-num); color: var(--sub); max-height: 132px; overflow: auto; border-top: 1px solid var(--line-soft); padding-top: 8px; }
+.log div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.log b { color: var(--fg); font-weight: 600; }
+.note { font-size: 12px; color: var(--faint); margin: 10px 0 0; }
+.board-wrap { min-width: 0; display: grid; gap: 12px; }
+.dbg { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 860px) { .dbg { grid-template-columns: minmax(0, 1fr); } }
+.dbg-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.dbg-head .sum { font-size: 12px; color: var(--sub); margin-right: auto; }
+.dbg-head .sum b { font-family: var(--font-num); color: var(--fg); }
+.props { width: 100%; border-collapse: collapse; font-size: 12px; }
+.props th { text-align: left; font-weight: 500; color: var(--sub); padding: 4px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.props td { padding: 4px 6px; border-bottom: 1px solid var(--line-soft); font-family: var(--font-num); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.props td.k { color: var(--fg); }
+.props td.num { text-align: right; }
+.props .bar { position: relative; height: 8px; min-width: 90px; background: var(--line-soft); border-radius: 4px; overflow: hidden; }
+.props .bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 4px; }
+.props .bar i.warn { background: var(--warn); }
+.props .bar i.bad { background: var(--bad); }
+.props tr.flash td { background: var(--accent-soft); }
+.props-wrap { overflow-x: auto; }
+.reqlog { font: 11.5px/1.7 var(--font-num); color: var(--sub); max-height: 300px; overflow: auto; }
+.reqlog div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reqlog .c409 { color: var(--warn); }
+.reqlog .c400 { color: var(--bad); }
+.pcs { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.pcs .pc-lab { font-size: 12px; color: var(--sub); }
+.pcs .pc-note { font-size: 11.5px; color: var(--faint); }
+.pcs button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--sub); padding: 8px 14px; font-size: 13.5px; font-weight: 500; margin-bottom: -1px; }
+.tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 700; }
+.tabs button:hover { color: var(--fg); }
+.tab-note { font-size: 12px; color: var(--faint); margin: 0; }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Feed Reader 負荷検証 <small id="ver" style="font: 500 12px var(--font-num); color: var(--faint); margin-left: 6px;"></small></h1>
+    <p>ダミーのページを作り、Confluence の応答をまねて本番と同じ取得処理で動かします。グループ数や件数、応答の遅さを変えて、表示までの時間・取得回数・メモリ・ブラウザの控えの容量を確かめられます。カードのリンク先はダミーです。</p>
+  </header>
+
+  <div class="top">
+    <section class="panel" aria-labelledby="cfg-h">
+      <h2 id="cfg-h">ダミーデータの条件</h2>
+      <form id="cfg">
+        <div class="f"><label for="c-groups">グループ数</label><input id="c-groups" type="number" min="1" max="60" step="1"></div>
+        <div class="f"><label for="c-cats">大カテゴリ数</label><input id="c-cats" type="number" min="1" max="10" step="1"></div>
+        <div class="f"><label for="c-pages">ページ総数</label><input id="c-pages" type="number" min="100" max="40000" step="100"></div>
+        <div class="f"><label for="c-comments">コメント総数</label><input id="c-comments" type="number" min="0" max="20000" step="100"></div>
+        <div class="f"><label for="c-spaces">スペース数</label><input id="c-spaces" type="number" min="1" max="40" step="1"></div>
+        <div class="f"><label for="c-read">既読の割合(%)</label><input id="c-read" type="number" min="0" max="100" step="5"></div>
+        <div class="f"><label for="c-latency">1回の応答時間(ms)</label><input id="c-latency" type="number" min="0" max="5000" step="50"><small>社内サーバーの目安 300〜800</small></div>
+        <div class="f"><label for="c-conc">同時取得数</label><input id="c-conc" type="number" min="1" max="10" step="1"><small>data-concurrency</small></div>
+        <div class="actions">
+          <button type="submit" class="primary">この条件で作り直す</button>
+          <button type="button" id="c-default">既定に戻す</button>
+        </div>
+      </form>
+      <p class="note">作り直すと、ブラウザに保存した控え・既読・グループ設定もリセットして全件取得から始めます。1回の取得件数と1グループの上限は、下の「グループ設定」タブの「表示・取得の設定」で変えます。グループは「スペース」「スペース＋編集者」「ラベル(スペース横断)」「編集者(スペース横断)」を順に作り、4つに1つはコメントも含めます。</p>
+    </section>
+
+    <section class="panel" aria-labelledby="mt-h">
+      <h2 id="mt-h">計測</h2>
+      <div class="ops">
+        <button type="button" id="op-reopen">開き直す</button>
+        <button type="button" id="op-sim">ページ更新をシミュレート(3件)</button>
+        <button type="button" id="op-rename">ページ名の変更をシミュレート</button>
+        <button type="button" id="op-full">全件を取り直す</button>
+        <button type="button" id="op-nocache">控えを消して開き直す</button>
+      </div>
+      <div class="metrics" id="metrics"></div>
+      <div class="log" id="log" aria-live="polite"></div>
+      <p class="note">カードを押すと小窓でダミーのページが開き、既読になります(小窓で次のカードへ移ると、前のカードは未読の表示から消えます)。「開き直す」はページの再表示と同じで、ブラウザの控えから一覧を出したあと差分だけを取得します。検索と既読の反映時間は、下のタイムラインで実際に操作すると測ります。メモリは Chrome / Edge でのみ表示されます。</p>
+    </section>
+  </div>
+
+  <section class="panel" aria-labelledby="dbg-h">
+    <h2 id="dbg-h">保存先(設定ページの content property)の確認</h2>
+    <div class="pcs" role="group" aria-label="このタブを動かす PC" style="margin-bottom:12px">
+      <span class="pc-lab">このタブの PC</span>
+      <button type="button" data-pc="A">PC A</button>
+      <button type="button" data-pc="B">PC B</button>
+      <span class="pc-note">別のタブで PC B にすると、タブ間の即時反映を切った「別の PC」として動きます。保存先(偽の Confluence)は共通です</span>
+    </div>
+    <div class="dbg">
+      <div>
+        <div class="dbg-head">
+          <span class="sum" id="dbg-sum">—</span>
+          <button type="button" id="dbg-pull">ほかの PC の変更を取り込む</button>
+          <button type="button" id="dbg-clear">property を空にする</button>
+        </div>
+        <div class="props-wrap"><table class="props" id="dbg-props"><thead><tr><th>property</th><th>版</th><th>既読</th><th>大きさ</th><th>上限 32KB に対して</th></tr></thead><tbody></tbody></table></div>
+      </div>
+      <div>
+        <div class="dbg-head"><span class="sum">Confluence への読み書き(新しい順)</span></div>
+        <div class="reqlog" id="dbg-log" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="board-wrap">
+    <div class="tabs" role="tablist" aria-label="表示">
+      <button type="button" role="tab" id="tab-board" aria-selected="true" aria-controls="panel-board">タイムライン</button>
+      <button type="button" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings">グループ設定</button>
+    </div>
+    <div id="panel-board" role="tabpanel" aria-labelledby="tab-board">
+      <div class="cfr-mount" data-cfr="board" data-profile="stress" data-settings-page="9001" data-cfr-theme="auto" id="mount"></div>
+    </div>
+    <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <p class="tab-note">本番の設定用マクロと同じものです。グループを追加・変更すると、タイムラインにそのまま反映されます。変更は「この条件で作り直す」を押すまで残ります。編集者の検索はダミーのユーザー 36 人(佐藤・鈴木・高橋 など)から探します。</p>
+      <div class="cfr-mount" data-cfr="settings" data-profile="stress" data-settings-page="9001" data-cfr-theme="auto" id="mount-settings"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // ---------------- 条件 ----------------
+  const DEF = { groups: 20, cats: 4, pages: 6000, comments: 1500, spaces: 10, read: 35, latency: 400, conc: 3, limit: 50, max: 500 };
+  const K = { cfg: "cfr-stress-cfg", state: "cfr-stress-state", sim: "cfr-stress-sim" };
+  const ss = {
+    get(k) { try { return JSON.parse(sessionStorage.getItem(k) || "null"); } catch (e) { return null; } },
+    set(k, v) { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+    del(k) { try { sessionStorage.removeItem(k); } catch (e) {} }
+  };
+  let cfg = Object.assign({}, DEF, ss.get(K.cfg) || {});
+  if (!cfg.createdAt) { cfg.createdAt = Date.now(); ss.set(K.cfg, cfg); }
+
+  const ids = { groups: "c-groups", cats: "c-cats", pages: "c-pages", comments: "c-comments", spaces: "c-spaces", read: "c-read", latency: "c-latency", conc: "c-conc" };
+  Object.keys(ids).forEach(k => { document.getElementById(ids[k]).value = cfg[k]; });
+
+  const mount = document.getElementById("mount");
+  // ---- PC の切り替え(タブごと)。PC B はタブ間の即時反映を切り、保存先(偽の Confluence)を通してだけ合わせる ----
+  let PC = "A";
+  try { PC = sessionStorage.getItem("cfr-stress-pc") || "A"; } catch (e) {}
+  if (PC === "B") { try { delete window.BroadcastChannel; window.BroadcastChannel = undefined; } catch (e) {} }
+  document.querySelectorAll("[data-pc]").forEach(b => {
+    b.setAttribute("aria-pressed", b.dataset.pc === PC);
+    b.addEventListener("click", () => { try { sessionStorage.setItem("cfr-stress-pc", b.dataset.pc); } catch (e) {} location.reload(); });
+  });
+  mount.setAttribute("data-concurrency", cfg.conc);
+
+  // ---------------- ダミーデータ(条件と作成時刻から毎回同じものを作る) ----------------
+  let seed = 7 + cfg.pages * 31 + cfg.spaces * 7 + cfg.comments;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const NOW = cfg.createdAt, H = 3600000, DAY = 24 * H;
+  const SPACES = Array.from({ length: cfg.spaces }, (_, i) => ({ key: "SP" + String(i + 1).padStart(2, "0"), name: ["UI", "仕様", "アート", "サウンド", "企画", "QA", "エンジン", "ツール", "ネットワーク", "運営"][i % 10] + (i >= 10 ? " " + Math.floor(i / 10 + 1) : "") }));
+  const FAM = ["佐藤", "鈴木", "高橋", "田中", "伊藤", "渡辺", "山本", "中村", "小林", "加藤", "吉田", "山田", "佐々木", "山口", "松本"];
+  const GIV = ["美咲", "健太", "結衣", "翔", "陽菜", "大輔"];
+  const USERS = Array.from({ length: 36 }, (_, i) => ({ username: "user" + String(i + 1).padStart(2, "0"), displayName: FAM[i % FAM.length] + " " + GIV[i % GIV.length] }));
+  const LABELS = ["ui", "spec", "review", "design", "draft", "release", "bug"];
+  const SUBJ = ["インベントリ画面", "ログイン画面", "HUD レイアウト", "設定メニュー", "ショップUI", "タイトル画面", "リザルト画面", "チュートリアル", "マッチング画面", "通知トースト", "キャラ選択", "ミッション一覧", "フレンド画面", "ガチャ演出", "ロード画面"];
+  const KIND = ["仕様書", "実装メモ", "画面遷移", "不具合調査", "レビュー依頼", "デザイン案", "議事録", "改修方針"];
+  const TEXT = ["余白を 8px に揃えました。", "この挙動はゲームパッドでも同じですか?", "レビューしました。文言だけ再確認お願いします。", "実機で再現しました。チケットを切ります。", "仕様書の 3.2 と食い違っている気がします。", "了解です。次のスプリントで対応します。"];
+
+  const sim = ss.get(K.sim) || {};
+  const PAGES = [];
+  for (let i = 0; i < cfg.pages; i++) {
+    const id = String(200000 + i);
+    const sp = SPACES[Math.floor(rnd() * SPACES.length)];
+    const ed = pick(USERS);
+    const contrib = [ed.username, pick(USERS).username, pick(USERS).username];
+    const age = Math.pow(rnd(), 1.6) * 29.5 * DAY;           // 新しい更新ほど多い
+    const labels = LABELS.filter(() => rnd() < 0.22);
+    let ver = 1 + Math.floor(rnd() * 14), when = NOW - age, by = ed;
+    let title = pick(SUBJ) + " " + pick(KIND) + " #" + (i + 1);
+    if (sim[id]) { ver = sim[id].v; when = sim[id].t; by = USERS.find(u => u.username === sim[id].u) || ed; if (sim[id].title) title = sim[id].title; }
+    PAGES.push({ id, type: "page", title, space: sp,
+      version: { number: ver, when: new Date(when).toISOString(), by }, contributors: Array.from(new Set(contrib.concat(by.username))),
+      metadata: { labels: { results: labels.map(name => ({ name })) } }, _links: { webui: "/pages/viewpage.action?pageId=" + id } });
+  }
+  const COMMENTS = [];
+  for (let i = 0; i < cfg.comments; i++) {
+    const pg = pick(PAGES), au = pick(USERS);
+    const t = Math.min(NOW, new Date(pg.version.when).getTime() + rnd() * 2 * DAY);
+    COMMENTS.push({ id: String(900000 + i), type: "comment", title: "Re: " + pg.title, space: pg.space,
+      version: { number: 1, when: new Date(t).toISOString(), by: au }, contributors: [au.username],
+      container: { id: pg.id, title: pg.title, metadata: pg.metadata }, body: { storage: { value: "<p>" + pick(TEXT) + "</p>" } },
+      _links: { webui: "/pages/viewpage.action?pageId=" + pg.id + "&focusedCommentId=" + (900000 + i) } });
+  }
+  const pageById = {}; PAGES.forEach(p => { pageById[p.id] = p; });
+  const byTime = (a, b) => new Date(b.version.when) - new Date(a.version.when);
+  PAGES.sort(byTime); COMMENTS.sort(byTime);
+
+  // ---------------- グループと既読(設定ページの代わり) ----------------
+  function makeState() {
+    const cats = Array.from({ length: cfg.cats }, (_, i) => ({ id: "cat" + i, name: ["UI・仕様", "アート", "企画", "QA", "エンジン", "運営", "サウンド", "ツール", "外部", "その他"][i % 10], collapsed: false }));
+    const colors = ["blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "gray"];
+    const tls = [];
+    for (let g = 0; g < cfg.groups; g++) {
+      const kind = g % 4, sp = SPACES[g % SPACES.length], u1 = USERS[(g * 5) % USERS.length], u2 = USERS[(g * 5 + 3) % USERS.length], lb = LABELS[g % LABELS.length];
+      const base = { id: "g" + g, categoryId: cats[Math.floor(g * cfg.cats / cfg.groups)].id, color: colors[g % colors.length], unreadOnly: g % 3 !== 2, includeComments: g % 4 === 0, labels: [], labelMatch: "any", editors: [], spaces: [], match: "last" };
+      if (kind === 0) tls.push(Object.assign(base, { name: sp.name + " 全体", spaces: [sp.key] }));
+      if (kind === 1) tls.push(Object.assign(base, { name: sp.name + " / " + u1.displayName, spaces: [sp.key], editors: [u1.username], match: "any" }));
+      if (kind === 2) tls.push(Object.assign(base, { name: "#" + lb + "(全スペース)", labels: [lb] }));
+      if (kind === 3) tls.push(Object.assign(base, { name: u1.displayName + "・" + u2.displayName, editors: [u1.username, u2.username], match: "last" }));
+    }
+    const read = {};
+    PAGES.concat(COMMENTS).forEach(p => { if (rnd() * 100 < cfg.read) read[p.id] = { v: p.version.number, t: NOW }; });
+    return { categories: cats, timelines: tls, read, editorHistory: USERS.map(u => ({ username: u.username, displayName: u.displayName })), display: { height: 560, width: null } };
+  }
+  // 既読とグループ設定は本番と同じくブラウザに保存される。保存がまだないときの初期値だけここで渡す
+  window.CFR_INITIAL_STATE = makeState();
+
+  // ---------------- Confluence の REST API の代わり ----------------
+  // 設定ページの content property(このブラウザの全タブで共通の偽サーバー。1つ 32KB まで、版がずれていたら 409)
+  const PROPS_KEY = "cfr-stress-props";
+  const propsLoad = () => { try { return JSON.parse(localStorage.getItem(PROPS_KEY) || "{}"); } catch (e) { return {}; } };
+  const propsSave = db => { try { localStorage.setItem(PROPS_KEY, JSON.stringify(db)); } catch (e) {} };
+  const u8 = str => new TextEncoder().encode(str).length;
+  const reqlog = [];
+  function plog(cls, text) { reqlog.unshift({ t: new Date().toTimeString().slice(0, 8), cls, text }); reqlog.length = Math.min(reqlog.length, 80); dbgDirty = true; }
+  let dbgDirty = true, flashKeys = {};
+  const stats = { reqs: 0, search: 0, perGroup: {}, bytes: 0 };
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const json = (body, status) => ({ ok: (status || 200) < 300, status: status || 200, statusText: "OK", json: async () => JSON.parse(JSON.stringify(body)) });
+  const listIn = (q, field) => { const m = new RegExp(field + " in \\(([^)]*)\\)").exec(q); return m ? m[1].split(",").map(s => s.trim().replace(/^"|"$/g, "")) : null; };
+  window.fetch = async function (url, init) {
+    url = String(url);
+    const method = (init && init.method) || "GET";
+    stats.reqs++;
+    await wait(cfg.latency * (0.7 + Math.random() * 0.6));
+    if (url.includes("/rest/api/user/current")) return json({ username: "kouji", displayName: "こうじ" });
+    if (url.includes("/property")) {
+      const db = propsLoad();
+      const m = /\/property\/([^?]+)/.exec(url);
+      const key = m ? decodeURIComponent(m[1]) : null;
+      if (method === "GET" && !key) { plog("", `GET 一覧(${Object.keys(db).length} 個)`); return json({ results: Object.keys(db).map(k => ({ key: k, value: db[k].value, version: { number: db[k].version } })) }); }
+      if (method === "GET") { plog("", `GET ${key}`); return db[key] ? json({ key, value: db[key].value, version: { number: db[key].version } }) : json({ message: "not found" }, 404); }
+      const body = JSON.parse(init.body);
+      const k = body.key || key, size = u8(JSON.stringify(body.value));
+      if (size > 32768) { plog("c400", `${method} ${k} → 400(${(size / 1024).toFixed(1)}KB は 32KB を超えています)`); return json({ message: "too large" }, 400); }
+      if (method === "POST") {
+        if (db[k]) { plog("c409", `POST ${k} → 400(既にある)`); return json({ message: "already exists" }, 400); }
+        db[k] = { value: body.value, version: 1, at: Date.now() };
+      } else {
+        if (!db[k]) { plog("c400", `PUT ${k} → 404`); return json({}, 404); }
+        if (body.version.number !== db[k].version + 1) { plog("c409", `PUT ${k} v${body.version.number} → 409(現在 v${db[k].version}。別のタブ・PC が先に保存)`); return json({ message: "version conflict" }, 409); }
+        db[k] = { value: body.value, version: body.version.number, at: Date.now() };
+      }
+      propsSave(db); flashKeys[k] = Date.now();
+      plog("", `${method} ${k} → v${db[k].version}(${(size / 1024).toFixed(1)}KB)`);
+      return json({ key: k, version: { number: db[k].version } });
+    }
+    if (url.includes("/rest/api/space")) return json({ results: SPACES.map(s => ({ key: s.key, name: s.name })), size: SPACES.length });
+    if (url.includes("/rest/api/search")) {
+      const q = decodeURIComponent(url.split("cql=")[1].split("&")[0]);
+      const m = /user\.fullname ~ "([^"*]*)\*?"/.exec(q);
+      const k = (m ? m[1] : "").toLowerCase();
+      const hits = USERS.filter(u => u.username.toLowerCase().includes(k) || u.displayName.toLowerCase().includes(k)).slice(0, 20);
+      return json({ results: hits.map(u => ({ user: { type: "known", username: u.username, displayName: u.displayName } })) });
+    }
+    if (url.includes("/rest/api/content/search")) {
+      stats.search++;
+      const q = decodeURIComponent(url.split("cql=")[1].split("&")[0]);
+      const start = +((/[?&]start=(\d+)/.exec(url) || [0, 0])[1]);
+      const limit = +((/[?&]limit=(\d+)/.exec(url) || [0, 25])[1]);
+      stats.perGroup[q] = (stats.perGroup[q] || 0) + 1;
+      const isC = q.includes("type = comment");
+      const since = new Date(((/lastmodified >= "([^"]+)"/.exec(q)) || [0, "1970-01-01"])[1]).getTime();
+      const sps = listIn(q, "space"), eds = listIn(q, "contributor"), lbs = listIn(q, "label");
+      const allLb = []; q.replace(/label = "([^"]+)"/g, (_, l) => allLb.push(l));
+      const list = (isC ? COMMENTS : PAGES).filter(p => {
+        if (new Date(p.version.when).getTime() < since) return false;
+        if (sps && !sps.includes(p.space.key)) return false;
+        if (eds && !p.contributors.some(u => eds.includes(u))) return false;
+        const pl = p.metadata ? p.metadata.labels.results.map(l => l.name) : [];
+        if (lbs && !lbs.some(l => pl.includes(l))) return false;
+        if (allLb.length && !allLb.every(l => pl.includes(l))) return false;
+        return true;
+      });
+      const res = list.slice(start, start + limit).map(c => c.container ? Object.assign({}, c, { container: Object.assign({}, c.container, { title: pageById[c.container.id].title }), title: "Re: " + pageById[c.container.id].title }) : c);
+      const body = { results: res, start, limit, size: res.length, _links: Object.assign({ base: location.origin }, start + limit < list.length ? { next: "/rest/api/content/search?start=" + (start + limit) } : {}) };
+      return json(body);
+    }
+    return json({}, 404);
+  };
+
+  // ---------------- 計測 ----------------
+  const M = { firstCard: null, done: null, search: null, mark: null };
+  const logEl = document.getElementById("log");
+  const clock = () => { const d = new Date(); return d.toTimeString().slice(0, 8); };
+  function log(html) { const d = document.createElement("div"); d.innerHTML = `${clock()}　${html}`; logEl.prepend(d); }
+  const shadow = () => mount.shadowRoot;
+  const store = () => window.CFR && window.CFR.stores ? Array.from(window.CFR.stores.values())[0] : null;
+  const fmt = n => n == null ? "—" : n.toLocaleString("ja-JP");
+
+  let idbKB = null;
+  function measureIdb() {
+    try {
+      const rq = indexedDB.open("cfr-cache");
+      rq.onsuccess = () => {
+        try {
+          const db = rq.result;
+          if (!db.objectStoreNames.contains("lists")) { idbKB = 0; return; }
+          const g = db.transaction("lists").objectStore("lists").getAll();
+          g.onsuccess = () => { idbKB = Math.round(g.result.reduce((a, v) => a + JSON.stringify(v).length, 0) / 1024); paint(); };
+        } catch (e) { idbKB = null; }
+      };
+    } catch (e) { idbKB = null; }
+  }
+
+  function tile(k, v, unit, note, s) {
+    return `<div class="m"${s ? ` data-s="${s}"` : ""}><span class="k">${k}</span><span class="v">${v}${unit ? `<small>${unit}</small>` : ""}</span>${note ? `<span class="n">${note}</span>` : ""}</div>`;
+  }
+  const grade = (v, good, warn) => v == null ? "" : v <= good ? "good" : v <= warn ? "warn" : "bad";
+  // スクロール中は計測表示を更新しない(計測そのものが引っかかりの原因にならないように)
+  let lastScroll = 0;
+  ["scroll", "wheel"].forEach(t => document.addEventListener(t, () => { lastScroll = performance.now(); }, { capture: true, passive: true }));
+  let heavy = { at: 0, cards: null, nodes: null, uniq: null };
+  function paint() {
+    if (performance.now() - lastScroll < 600) return;
+    const st = store(), sr = shadow();
+    // 要素数などの重い集計は2秒に1回
+    if (performance.now() - heavy.at > 2000) heavy = { at: performance.now(), cards: sr ? sr.querySelectorAll(".card").length : null, nodes: sr ? sr.querySelectorAll("*").length : null, uniq: st ? st.allPages().length : null };
+    const cards = heavy.cards, nodes = heavy.nodes;
+    const held = st ? Object.values(st.cache).reduce((a, l) => a + (l ? l.length : 0), 0) : null;
+    const uniq = heavy.uniq;
+    const busy = st ? st.busyCount() : 0;
+    const heap = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null;
+    const groupsQ = Object.keys(stats.perGroup).length;
+    document.getElementById("metrics").innerHTML = [
+      tile("開いてから一覧が出るまで", M.firstCard == null ? "—" : fmt(Math.round(M.firstCard)), "ms", st && st.fromCache ? "ブラウザの控えから表示" : "控えなし(取得を待って表示)", grade(M.firstCard, 1000, 3000)),
+      tile("取得が終わるまで", M.done == null ? (busy ? "取得中" : "—") : (M.done / 1000).toFixed(1), M.done == null ? "" : "秒", busy ? `残り ${busy} グループ` : "全グループ完了"),
+      tile("ページ検索の回数", fmt(stats.search), "回", "開いてからの合計"),
+      tile("手元に持っている件数", fmt(held), "件", uniq != null ? `重複なし ${fmt(uniq)} 件` : ""),
+      tile("画面に描いたカード", fmt(cards), "枚", nodes != null ? `要素 ${fmt(nodes)} 個` : "", grade(cards, 1500, 4000)),
+      tile("JS メモリ", heap == null ? "—" : fmt(heap), heap == null ? "" : "MB", heap == null ? "Chrome / Edge のみ" : "ページ全体", grade(heap, 150, 400)),
+      tile("保存した既読と設定", st && st.storage ? (st.storage.bytes / 1024).toFixed(1) : "—", st && st.storage ? "KB" : "", st && st.storage ? `content property 17 個・既読 ${fmt(st.storage.count)} 件` : "content property"),
+      tile("ブラウザの控え", idbKB == null ? "—" : fmt(idbKB), idbKB == null ? "" : "KB", "IndexedDB", grade(idbKB, 5000, 20000)),
+      tile("検索の反映", M.search == null ? "—" : fmt(Math.round(M.search)), M.search == null ? "" : "ms", "最後の1文字", grade(M.search, 100, 300)),
+      tile("既読の反映", M.mark == null ? "—" : fmt(Math.round(M.mark)), M.mark == null ? "" : "ms", "最後のチェック", grade(M.mark, 100, 300))
+    ].join("");
+  }
+
+  // 一覧が最初に出た時刻と、取得が終わった時刻
+  let wasBusy = false;
+  (function watch() {
+    const st = store(), sr = shadow();
+    if (M.firstCard == null && sr && sr.querySelector(".card")) {
+      M.firstCard = performance.now();
+      log(`一覧を表示 <b>${Math.round(M.firstCard)} ms</b>${st && st.fromCache ? "(ブラウザの控えから)" : ""}`);
+    }
+    if (st && st.ready) {
+      const busy = st.busyCount() > 0;
+      if (busy && !wasBusy) { stats.mark0 = stats.search; stats.t0 = performance.now(); }
+      if (!busy && wasBusy) {
+        const t = performance.now() - stats.t0, n = stats.search - stats.mark0;
+        if (M.done == null) M.done = performance.now();
+        log(`取得完了 <b>${(t / 1000).toFixed(1)} 秒</b>・検索 <b>${n} 回</b>(${st.state.timelines.length} グループ)`);
+        setTimeout(measureIdb, 1200);
+      }
+      wasBusy = busy;
+    }
+    paint();
+    setTimeout(watch, 250);
+  })();
+
+  // 検索欄の入力・チェックボタンの反映時間(イベントから次の描画まで)
+  const nextPaint = fn => requestAnimationFrame(() => setTimeout(fn, 0));
+  window.addEventListener("input", e => {
+    const t = e.composedPath()[0];
+    if (!t || !t.classList || !t.classList.contains("search-in")) return;
+    const t0 = performance.now();
+    nextPaint(() => { M.search = performance.now() - t0; });
+  }, true);
+  window.addEventListener("click", e => {
+    const t = e.composedPath().find(n => n.classList && n.classList.contains("mark") && n.closest && n.closest(".card"));
+    if (!t) return;
+    const t0 = performance.now();
+    nextPaint(() => { M.mark = performance.now() - t0; });
+  }, true);
+
+  // ---------------- 操作 ----------------
+  document.getElementById("cfg").addEventListener("submit", async e => {
+    e.preventDefault();
+    const next = {};
+    Object.keys(ids).forEach(k => { const v = parseInt(document.getElementById(ids[k]).value, 10); next[k] = isNaN(v) ? DEF[k] : v; });
+    next.createdAt = Date.now();
+    ss.set(K.cfg, next); ss.del(K.sim);
+    try { localStorage.removeItem(PROPS_KEY); } catch (e) {}
+    if (window.CFR && window.CFR.clearCache) await window.CFR.clearCache();
+    if (window.CFR && window.CFR.clearState) await window.CFR.clearState();
+    location.reload();
+  });
+  document.getElementById("c-default").addEventListener("click", () => { Object.keys(ids).forEach(k => { document.getElementById(ids[k]).value = DEF[k]; }); });
+  document.getElementById("op-reopen").addEventListener("click", () => location.reload());
+  document.getElementById("op-nocache").addEventListener("click", async () => { if (window.CFR && window.CFR.clearCache) await window.CFR.clearCache(); location.reload(); });
+  document.getElementById("op-full").addEventListener("click", () => { const st = store(); if (st) { log("すべて再取得(全件)を開始"); st.requestFull(); } });
+  document.getElementById("op-sim").addEventListener("click", () => {
+    const st = store(); if (!st) return;
+    const s2 = ss.get(K.sim) || {};
+    const names = [];
+    for (let i = 0; i < 3; i++) {
+      const p = PAGES[Math.floor(Math.random() * PAGES.length)];
+      const by = USERS[Math.floor(Math.random() * USERS.length)];
+      p.version = { number: p.version.number + 1, when: new Date().toISOString(), by };
+      if (!p.contributors.includes(by.username)) p.contributors.push(by.username);
+      s2[p.id] = { v: p.version.number, t: Date.now(), u: by.username, title: p.title };
+      names.push(p.title);
+    }
+    PAGES.sort(byTime);
+    ss.set(K.sim, s2);
+    log(`更新: ${names.map(n => `「${n}」`).join(" ")}`);
+    st.fetchAll();
+  });
+
+  const tabs = [["tab-board", "panel-board"], ["tab-settings", "panel-settings"]];
+  function selectTab(id) {
+    tabs.forEach(([t, pnl]) => { const on = t === id; document.getElementById(t).setAttribute("aria-selected", on); document.getElementById(pnl).hidden = !on; });
+    try { localStorage.setItem("cfr-stress-tab", id); } catch (e) {}
+  }
+  tabs.forEach(([t]) => document.getElementById(t).addEventListener("click", () => selectTab(t)));
+  document.querySelector(".tabs").addEventListener("keydown", e => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const cur = tabs.findIndex(([t]) => document.getElementById(t).getAttribute("aria-selected") === "true");
+    const next = tabs[(cur + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length][0];
+    selectTab(next); document.getElementById(next).focus();
+  });
+  try { const t = localStorage.getItem("cfr-stress-tab"); if (t && document.getElementById(t)) selectTab(t); } catch (e) {}
+
+  // 名前の変更: Confluence では名前を変えて保存すると新しい版になる
+  // タイムラインに出ているページ(どれかのグループに入っているもの)から、コメントの多いものを選ぶ
+  document.getElementById("op-rename").addEventListener("click", () => {
+    const st = store(); if (!st) return;
+    const shown = new Map();
+    st.state.timelines.forEach(t => (st.cache[t.id] || []).forEach(x => {
+      if (x.kind === "comment") return;
+      if (!shown.has(x.id)) shown.set(x.id, []);
+      shown.get(x.id).push(t.name);
+    }));
+    if (!shown.size) { log("タイムラインにページがまだありません。取得が終わってから押してください"); return; }
+    const cnt = {}; COMMENTS.forEach(c => { cnt[c.container.id] = (cnt[c.container.id] || 0) + 1; });
+    const cands = Array.from(shown.keys()).sort((a, b) => (cnt[b] || 0) - (cnt[a] || 0)).slice(0, 15);
+    const p = pageById[cands[Math.floor(Math.random() * cands.length)]];
+    const old = p.title;
+    const tag = "改名" + (Math.floor(Math.random() * 900) + 100);
+    p.title = old.replace(/［改名\d+］$/, "") + "［" + tag + "］";
+    const by = USERS[Math.floor(Math.random() * USERS.length)];
+    p.version = { number: p.version.number + 1, when: new Date().toISOString(), by };
+    const s2 = ss.get(K.sim) || {};
+    s2[p.id] = { v: p.version.number, t: Date.now(), u: by.username, title: p.title };
+    ss.set(K.sim, s2);
+    PAGES.sort(byTime);
+    const groups = shown.get(p.id);
+    log(`名前の変更: 「${old}」→ <b>「${p.title}」</b>。表示先: ${groups.slice(0, 3).join("、")}${groups.length > 3 ? ` ほか ${groups.length - 3} 列` : ""}(コメント ${cnt[p.id] || 0} 件)。検索欄に <b>${tag}</b> と入れると探せます`);
+    st.fetchAll().then(() => {
+      const n = st.state.timelines.reduce((a, t) => a + (st.cache[t.id] || []).filter(x => st.titleOf(x) === p.title).length, 0);
+      log(`差分取得で反映: 「${tag}」を含むカード <b>${n}</b> 枚(ページとコメント、列ごとに数えた数)`);
+    });
+  });
+  // ダミーのリンク先は開かない(既読にする処理はそのまま動く)
+  window.addEventListener("click", e => {
+    const a = e.composedPath().find(n => n.tagName === "A" && n.dataset && n.dataset.page);
+    if (!a) return;
+    e.preventDefault();
+    log(`開いた: 「${a.textContent.trim()}」`);
+  }, true);
+
+  // ---- 保存先の確認パネル ----
+  function renderDbg() {
+    const db = propsLoad();
+    const keys = ["cfr-meta"].concat(Array.from({ length: 16 }, (_, i) => "cfr-read-" + i.toString(16)));
+    let total = 0, entries = 0, maxB = 0;
+    const rows = keys.map(k => {
+      const p = db[k];
+      const str = p ? JSON.stringify(p.value) : "";
+      const b = p ? u8(str) : 0;
+      const n = p && p.value && typeof p.value.r === "string" ? (p.value.r ? p.value.r.split(",").length : 0) : null;
+      total += b; maxB = Math.max(maxB, b); if (n) entries += n;
+      const pct = Math.min(100, b / 32768 * 100);
+      const flash = flashKeys[k] && Date.now() - flashKeys[k] < 1500;
+      return `<tr class="${flash ? "flash" : ""}"><td class="k">${k}${k === "cfr-meta" ? "(グループの設定)" : ""}</td><td class="num">${p ? "v" + p.version : "—"}</td><td class="num">${n == null ? "—" : n.toLocaleString()}</td><td class="num">${p ? (b / 1024).toFixed(1) + " KB" : "未作成"}</td><td><div class="bar"><i class="${pct > 90 ? "bad" : pct > 70 ? "warn" : ""}" style="width:${pct.toFixed(1)}%"></i></div></td></tr>`;
+    }).join("");
+    document.querySelector("#dbg-props tbody").innerHTML = rows;
+    document.getElementById("dbg-sum").innerHTML = `合計 <b>${(total / 1024).toFixed(1)}</b> KB ・ 既読 <b>${entries.toLocaleString()}</b> 件 ・ 最大 <b>${(maxB / 1024).toFixed(1)}</b> KB / 32 KB ・ このタブは <b>PC ${PC}</b>`;
+    document.getElementById("dbg-log").innerHTML = reqlog.map(r => `<div class="${r.cls}">${r.t}　${r.text}</div>`).join("") || "<div>まだ読み書きはありません</div>";
+  }
+  (function dbgLoop() {
+    if (performance.now() - (window.__cfrLastScroll || 0) > 600 && (dbgDirty || Object.keys(flashKeys).length)) {
+      dbgDirty = false; renderDbg();
+      Object.keys(flashKeys).forEach(k => { if (Date.now() - flashKeys[k] > 1600) delete flashKeys[k]; });
+    }
+    setTimeout(dbgLoop, 400);
+  })();
+  window.addEventListener("storage", e => { if (e.key === PROPS_KEY) dbgDirty = true; });
+  ["scroll", "wheel"].forEach(t => document.addEventListener(t, () => { window.__cfrLastScroll = performance.now(); }, { capture: true, passive: true }));
+  document.getElementById("dbg-pull").addEventListener("click", () => { const st = store(); if (st && st.reloadSaved) { log("ほかの PC の変更を取り込みました"); st.reloadSaved(); } });
+  document.getElementById("dbg-clear").addEventListener("click", () => { try { localStorage.removeItem(PROPS_KEY); } catch (e) {} plog("c400", "property をすべて消しました(次の保存で作り直します)"); const st = store(); if (st) { st.reloadSaved(); } location.reload(); });
+
+  (function showVer() { const v = window.CFR && window.CFR.version; if (v) document.getElementById("ver").textContent = "feed-reader.js v" + v; else setTimeout(showVer, 200); })();
+  log(`ダミーデータ: ページ <b>${fmt(cfg.pages)}</b>・コメント <b>${fmt(cfg.comments)}</b>・グループ <b>${cfg.groups}</b>・応答 <b>${cfg.latency} ms</b>`);
+  paint();
+})();
+</script>
+<script>
+// 小窓(ページの表示)用のダミーページ。本番では Confluence のページそのものが出る
+window.CFR = window.CFR || {};
+window.CFR.viewerDoc = function (p) {
+  var e = function (v) { return String(v == null ? "" : v).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+  var who = p.editor ? (p.editor.displayName || p.editor.username || "") : "";
+  var body = p.kind === "comment"
+    ? '<p>このカードはページへのコメントです。</p><div class="cm"><div class="who">' + e(who) + '</div><p>' + e(p.excerpt || "") + '</p></div>'
+    : '<h2>概要</h2><p>この画面の目的と、ゲームパッド・マウスの両方での操作の流れをまとめます。</p><h2>仕様</h2><table><tr><th>項目</th><th>値</th></tr><tr><td>最小文字サイズ</td><td>22px</td></tr><tr><td>アニメーション</td><td>180ms</td></tr><tr><td>余白</td><td>8px 刻み</td></tr></table><p>フォーカスの移動順は左上から右下へ。決定は A / 左クリック、戻るは B / 右クリックです。</p><h2>レビュー</h2><p>前回の指摘のうち、3 と 5 はこの版で反映済みです。</p><p>関連: <a href="related-page.html">UI 用語集</a>(小窓の中でリンクをたどると、左上の ← で戻れます)</p>';
+  return '<!doctype html><meta charset="utf-8"><style>body{margin:0;font:14px/1.7 "Hiragino Sans","Yu Gothic UI",system-ui,sans-serif;color:#172B4D;background:#fff}' +
+    '#header{background:#0747A6;color:#fff;padding:10px 20px;font-size:13px}.wrap{padding:8px 28px 40px;max-width:760px}h1{font-size:23px;margin:10px 0 4px}.by{font-size:12px;color:#5E6C84;margin-bottom:16px}' +
+    'h2{font-size:16px;margin:20px 0 6px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #DFE1E6;padding:6px 10px;text-align:left}th{background:#F4F5F7}.cm{border-left:3px solid #DFE1E6;padding:2px 12px}.who{font-size:12px;color:#5E6C84}</style>' +
+    '<div id="header">Confluence(ダミーのヘッダー。小窓では隠れ、「ページ全体」で出ます)</div><div class="wrap"><h1>' + e(p.title) + '</h1><div class="by">最終更新: ' + e(who) + (p.kind === "comment" ? "" : " ・ v" + e(p.version)) + ' ・ ' + e(p.url) + '</div>' + body + '</div>';
+};
+</script>
+<script src="feed-reader.js?v=2.13.0"></script>
