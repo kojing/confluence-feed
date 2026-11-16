@@ -197,6 +197,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   // ---- PC の切り替え(タブごと)。PC B はタブ間の即時反映を切り、保存先(偽の Confluence)を通してだけ合わせる ----
   let PC = "A";
   try { PC = sessionStorage.getItem("cfr-stress-pc") || "A"; } catch (e) {}
+  // PC の名札(最後に既読を書いた PC の判定に使う)
+  window.CFR_PC_ID = "PC-" + PC;
   // PC B: タブ間の即時反映を切り、このブラウザの記録(IndexedDB)も PC A とは別にする(同期ページを通してだけ合わせる)
   if (PC === "B") {
     try { delete window.BroadcastChannel; window.BroadcastChannel = undefined; } catch (e) {}
@@ -552,7 +554,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
       return `<tr class="${flash ? "flash" : ""}"><td class="k">${k}${k === "cfr-meta" ? "(グループの設定)" : ""}</td><td class="num">${p ? "v" + p.version : "—"}</td><td class="num">${n == null ? "—" : n.toLocaleString()}</td><td class="num">${p ? (b / 1024).toFixed(1) + " KB" : "未作成"}</td><td><div class="bar"><i class="${pct > 90 ? "bad" : pct > 70 ? "warn" : ""}" style="width:${pct.toFixed(1)}%"></i></div></td></tr>`;
     }).join("");
     document.querySelector("#dbg-props tbody").innerHTML = rows;
-    document.getElementById("dbg-sum").innerHTML = `合計 <b>${(total / 1024).toFixed(1)}</b> KB ・ 既読 <b>${entries.toLocaleString()}</b> 件 ・ 最大 <b>${(maxB / 1024).toFixed(1)}</b> KB / 32 KB ・ このタブは <b>PC ${PC}</b>${(() => { const st = store(); if (!st || !st.storage) return ""; const f = t => t ? new Date(t).toTimeString().slice(0, 8) : "まだ"; return ` ・ 前回の同期 <b>${f(st.storage.lastSyncAt)}</b>${st.syncing ? " ・ <b>同期中</b>" : ""}`; })()}`;
+    document.getElementById("dbg-sum").innerHTML = `合計 <b>${(total / 1024).toFixed(1)}</b> KB ・ 既読 <b>${entries.toLocaleString()}</b> 件 ・ 最大 <b>${(maxB / 1024).toFixed(1)}</b> KB / 32 KB ・ このタブは <b>PC ${PC}</b>${(() => { const st = store(); if (!st || !st.storage) return ""; const f = t => t ? new Date(t).toTimeString().slice(0, 8) : "まだ"; const lw = propsLoad()["cfr-last"]; return ` ・ 最後に書いた PC <b>${lw ? lw.value.pc + " " + f(lw.value.at) : "まだ"}</b> ・ 前回の同期 <b>${f(st.storage.lastSyncAt)}</b>${st.syncing ? " ・ <b>同期中</b>" : ""}`; })()}`;
     document.getElementById("dbg-log").innerHTML = reqlog.map(r => `<div class="${r.cls}">${r.t}　${r.text}</div>`).join("") || "<div>まだ読み書きはありません</div>";
   }
   (function dbgLoop() {

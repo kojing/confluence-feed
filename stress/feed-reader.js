@@ -213,7 +213,6 @@
         theme: (s.display && ["light", "dark", "auto"].includes(s.display.theme)) ? s.display.theme : null,
         hideEmpty: !!(s.display && s.display.hideEmpty),
         openIn: (s.display && s.display.openIn === "tab") ? "tab" : null,
-        syncAfter: (s.display && [0, 10, 30, 60, 180].includes(s.display.syncAfter)) ? s.display.syncAfter : null,
         max: (s.display && typeof s.display.max === "number") ? clampM(s.display.max) : null,
         unreadColor: validHex(s.display && s.display.unreadColor),
         updatedColor: validHex(s.display && s.display.updatedColor)
@@ -612,7 +611,7 @@
     const s = {
       source, opts,
       ready: false, error: null, user: null,
-      state: { categories: [], timelines: [], read: {}, editorHistory: [], display: { height: null, width: null, limit: null, max: null, theme: null, hideEmpty: false, openIn: null, syncAfter: null, unreadColor: null, updatedColor: null } }, version: null,
+      state: { categories: [], timelines: [], read: {}, editorHistory: [], display: { height: null, width: null, limit: null, max: null, theme: null, hideEmpty: false, openIn: null, unreadColor: null, updatedColor: null } }, version: null,
       cache: {}, errors: {}, loading: {}, fetchedAt: null, fromCache: false,
       spaces: [], editors: [], labels: [], saveError: null
     };
@@ -665,6 +664,7 @@
                 const { st, empty } = await pull();
                 saved = st; pulled = true;
                 syncInfo.lastSyncAt = Date.now();
+                syncInfo.seenAt = (lastSeen && lastSeen.at) || 0;
                 if (empty) pushAll();   // 同期ページが空(以前の保存先から引き継いだ・使い始め): このブラウザの内容を書いておく
               } catch (e) {
                 s.syncError = "同期ページを読めませんでした: " + (e.message || e);
@@ -678,11 +678,14 @@
             try { const pk = packState(s.state); s.storage.bytes = pk.bytes; s.storage.count = pk.count; } catch (e) {}
             updateRemoteInfo();
             if (first || pulled) scheduleSave();   // 同期ページから読んだ内容・使い始めの内容をこのブラウザに保存
-            // 前回見てから同期の間隔以上たっていれば、表示は待たずに裏で同期する
+            // 最後に既読を書いたのが別の PC なら、表示は待たずに裏で同期する
             // (設定ページは開くたびに。このブラウザでまだ一度も同期していなければ必ず)
             // 設定ページだけのとき(タイムライン表示がない)は開くたびに同期する
             const settingsOnly = !wantFetch;
-            if (syncOn() && !first && !pulled && (settingsOnly || syncDue() || !syncInfo.lastSyncAt)) s.syncNow();
+            if (syncOn() && !first && !pulled) {
+              if (settingsOnly || !syncInfo.lastSyncAt) s.syncNow();
+              else s.checkRemote();   // 表示は待たない
+            }
             markShown();
             listenOtherTabs();
             // 前回の控えがあれば先に出す(遅いときは待たずに進む)
@@ -1003,8 +1006,8 @@
     // ==== 保存 ====
     // 既読と設定の本体は、このブラウザ(IndexedDB)に持つ(残すルールは同期ページと同じ)。
     // 同期ページ(content property 17 個)は PC の間で合わせるためだけに使う:
-    //   ・既読を付けるたびに、そのページの入る property を同期ページに書く(競合は考えず上書き)
-    //   ・前回この画面を見てから「同期の間隔」以上たって開いたとき(戻ったとき)に同期ページを読み、このブラウザに取り込む
+    //   ・既読を付けるたびに、そのページの入る property と「最後に書いた PC」(cfr-last)を同期ページに書く(競合は考えず上書き)
+    //   ・開いたとき・戻ったときに cfr-last(数十バイト)だけを読み、最後に書いたのが別の PC なら同期ページ全体を読んで取り込む
     const syncPage = () => opts.syncPage || opts.settingsPage;   // 同期ページ(data-sync-page。なければ以前の設定ページ)
     const syncOn = () => !!(syncPage() && source.listProps && source.putProp);
     s.storage = { where: "browser", bytes: 0, count: 0, props: [], dropped: 0, log: [], lastSyncAt: 0, lastShownAt: 0, loadMs: null };
@@ -1013,15 +1016,25 @@
     const remote = { ver: {}, sent: {} };   // 同期ページの property ごとの版と、最後に読み書きした内容
     const slog = (msg) => { s.storage.log.unshift(`${new Date().toTimeString().slice(0, 8)} ${msg}`); s.storage.log.length = Math.min(s.storage.log.length, 30); };
 
-    // 前回この画面を見た時刻・前回の同期・property の版(このブラウザに記録)
+    // 前回の同期・取り込んだ cfr-last の時刻・property の版(このブラウザに記録)
     const syncKey = () => `sync|${stateKey()}`;
-    const syncInfo = { lastShownAt: 0, lastSyncAt: 0, page: null };
+    const syncInfo = { lastShownAt: 0, lastSyncAt: 0, seenAt: 0, page: null };
+    const KEY_LAST = "cfr-last";   // 最後に既読・設定を書いた PC と時刻 { pc, at }
+    // この PC(ブラウザ)の名札。一度作ったらこのブラウザに残す
+    const myPc = (() => {
+      if (window.CFR_PC_ID) return String(window.CFR_PC_ID);   // 負荷検証で別の PC をまねるとき
+      const k = "cfr-pc:" + location.origin;
+      try { let v = localStorage.getItem(k); if (!v) { v = Math.random().toString(36).slice(2, 10); localStorage.setItem(k, v); } return v; }
+      catch (e) { return "tab-" + Math.random().toString(36).slice(2, 10); }
+    })();
+    s.storage.pc = myPc;
     async function loadSyncInfo() {
       let rec = null;
       try { rec = await stateGet(syncKey()); } catch (e) { rec = null; }
       if (rec && rec.page === syncPage()) {
         syncInfo.lastShownAt = rec.lastShownAt || 0;
         syncInfo.lastSyncAt = rec.lastSyncAt || 0;
+        syncInfo.seenAt = rec.seenAt || 0;
         remote.ver = Object.assign({}, rec.ver || {});
       }
       syncInfo.page = syncPage();
@@ -1031,21 +1044,38 @@
     function saveSyncInfo() {
       s.storage.lastShownAt = syncInfo.lastShownAt;
       s.storage.lastSyncAt = syncInfo.lastSyncAt;
-      const rec = { lastShownAt: syncInfo.lastShownAt, lastSyncAt: syncInfo.lastSyncAt, page: syncInfo.page, ver: Object.assign({}, remote.ver) };
+      const rec = { lastShownAt: syncInfo.lastShownAt, lastSyncAt: syncInfo.lastSyncAt, seenAt: syncInfo.seenAt, page: syncInfo.page, ver: Object.assign({}, remote.ver) };
       stateUpdate(syncKey(), () => rec).catch(() => {});
     }
     const markShown = () => { syncInfo.lastShownAt = Date.now(); saveSyncInfo(); };
-    // 同期の間隔(分)。0 は開くたびに同期する
-    s.syncAfterMs = () => { const m = s.state.display.syncAfter; return (m == null ? 30 : m) * 60000; };
-    const syncDue = () => syncOn() && Date.now() - (syncInfo.lastShownAt || 0) >= s.syncAfterMs();
+    // 最後に書いた PC を確かめる: 別の PC が、前回取り込んだあとに書いていれば同期ページ全体を読む
+    let lastCheck = 0;
+    s.checkRemote = async () => {
+      if (!syncOn() || !source.getProp || s.syncing) return;
+      lastCheck = Date.now();
+      try {
+        const r = await source.getProp(syncPage(), KEY_LAST);
+        if (r) remote.ver[KEY_LAST] = r.version;
+        const last = r && r.value;
+        s.storage.lastWriter = last || null;
+        if (last && last.pc !== myPc && (last.at || 0) > (syncInfo.seenAt || 0)) {
+          slog(`別の PC(${last.pc})が ${new Date(last.at).toTimeString().slice(0, 5)} に書いていたので同期します`);
+          await s.syncNow();
+        } else emit("saved");
+      } catch (e) {
+        slog("最後に書いた PC を確かめられませんでした: " + (e.message || e));
+      }
+    };
 
     async function loadLocal() { return recordState(await stateGet(stateKey())); }
 
     // ---- 同期ページを読む ----
+    let lastSeen = null;   // 同期ページを読んだときの cfr-last
     async function pullFrom(page, own) {
       const props = await source.listProps(page);
       let meta = null, read = {}, found = false;
       props.forEach(p => {
+        if (own && p.key === KEY_LAST) { remote.ver[p.key] = p.version; lastSeen = p.value; s.storage.lastWriter = p.value || null; return; }
         if (p.key !== SPLIT.keyMeta && p.key.indexOf("cfr-read-") !== 0) return;
         found = true;
         if (own) { remote.ver[p.key] = p.version; remote.sent[p.key] = JSON.stringify(p.value); }
@@ -1080,6 +1110,7 @@
           const { st, empty } = await pull();
           if (st) applySaved(st, true);
           syncInfo.lastSyncAt = Date.now();
+          syncInfo.seenAt = Math.max(syncInfo.seenAt || 0, (lastSeen && lastSeen.at) || 0);
           s.syncError = null;
           if (empty) pushAll();
         } catch (e) {
@@ -1131,13 +1162,17 @@
       pushing = true;
       try {
         const shown = shownIds();
+        let wrote = 0;
+        const at = Date.now();
         await Promise.all(keys.map(async key => {
           const value = propValue(key, shown), str = JSON.stringify(value);
           if (remote.sent[key] === str) return;
           await putOverwrite(key, value);
-          remote.sent[key] = str;
+          remote.sent[key] = str; wrote++;
           slog(`書き込み: ${key}(v${remote.ver[key]}・${(utf8Len(str) / 1024).toFixed(1)}KB)`);
-        }));
+        }).concat([putOverwrite(KEY_LAST, { pc: myPc, at }).then(() => { s.storage.lastWriter = { pc: myPc, at }; })]));
+        // 自分の書き込みは取り込み済みとして扱う
+        syncInfo.seenAt = Math.max(syncInfo.seenAt || 0, at);
         s.syncError = null;
       } catch (e) {
         keys.forEach(k => dirty.add(k));   // 次に書くときにまとめて書き直す
@@ -1272,10 +1307,10 @@
     s.reloadSaved = reloadSaved;
     function listenOtherTabs() {
       if (syncOn()) {
-        // 画面に戻ったとき、前回見てから同期の間隔以上たっていれば同期する。離れるときは時刻を記録する
+        // 画面に戻ったとき(前回の確認から30秒以上たっていれば)、最後に書いた PC を確かめる
         const onVis = () => {
           if (document.visibilityState === "hidden") { markShown(); return; }
-          if (syncDue()) s.syncNow();
+          if (Date.now() - lastCheck > 30000) s.checkRemote();
           markShown();
         };
         document.addEventListener("visibilitychange", onVis);
@@ -3313,17 +3348,11 @@
           <span class="lab">保存先</span>
           <div class="sync-status">このブラウザ(IndexedDB)に保存しています ・ 使用量 <b class="num">${(store.storage.bytes / 1024).toFixed(1)}</b> KB ・ 既読の記録 <b class="num">${store.storage.count.toLocaleString()}</b> 件</div>
           ${syncPageId ? `<div class="sync-status">同期ページ(ID ${esc(syncPageId)})の content property 17 個で PC の間を合わせています。${store.syncing ? "<b>同期中…</b>" : ""}<br>
+            この PC <b>${esc(store.storage.pc || "")}</b> ・ 最後に書いた PC <b>${store.storage.lastWriter ? esc(store.storage.lastWriter.pc) + (store.storage.lastWriter.pc === store.storage.pc ? "(この PC)" : "") + " " + fmtAt(store.storage.lastWriter.at) : "まだ"}</b><br>
             前回の同期 <b>${fmtAt(store.storage.lastSyncAt)}</b> ・ 合計 <b class="num">${(store.storage.props.reduce((a, p) => a + p.bytes, 0) / 1024).toFixed(1)}</b> KB ・ 一番大きい property <b class="num">${(Math.max(0, ...store.storage.props.map(p => p.bytes)) / 1024).toFixed(1)}</b> KB / 32 KB
             ${store.syncError ? `<br><span class="save-err">${esc(store.syncError)}</span>` : ""}</div>
           <div class="add-row"><button type="button" data-act="sync-now"${store.syncing ? " disabled" : ""}>今すぐ同期する</button>${opts.settingsPage && opts.syncPage && opts.settingsPage !== opts.syncPage ? `<button type="button" data-act="clean-old">設定ページの古い property を消す</button>` : ""}</div>` : `<div class="sync-status">マクロに data-sync-page(同期ページのID)を付けると、PC の間で既読と設定を合わせられます</div>`}
-          <span class="help">既読を付けるたびに同期ページへ書き、前回この画面を見てから下の「同期の間隔」以上たって開いたときに同期ページを読んで取り込みます(同時に別の PC で付けた既読は、後から書いた方で上書きされることがあります)。このブラウザと同期ページは同じルールで既読を残します(表示期間(${opts.days}日)を${PROP.keepDays}日以上過ぎて表示されていないページの既読と、${PROP.tombDays}日以上前の「未読に戻した」記録は消し、1つ 32KB の property 16 個に入る分まで)。</span>
-        </div>
-        <div class="field">
-          <span class="lab">同期の間隔</span>
-          <div class="chips" role="group" aria-label="同期の間隔">
-            ${[[0, "開くたび"], [10, "10分"], [30, "30分(既定)"], [60, "1時間"], [180, "3時間"]].map(([v, l]) => `<button type="button" class="opt" data-act="sync-after" data-v="${v}" aria-pressed="${(store.state.display.syncAfter == null ? 30 : store.state.display.syncAfter) === v}">${l}</button>`).join("")}
-          </div>
-          <span class="help">前回この画面を見て(離れて)からこの時間がたつまでは、同期ページを読まずにこのブラウザの記録だけで表示します。</span>
+          <span class="help">既読を付けるたびに、その既読が入る property と「最後に書いた PC」を同期ページへ書きます。開いたとき・画面に戻ったときは「最後に書いた PC」だけを読み、別の PC なら同期ページを読んで取り込みます(表示は待ちません。同時に別の PC で付けた既読は、後から書いた方で上書きされることがあります)。このブラウザと同期ページは同じルールで既読を残します(表示期間(${opts.days}日)を${PROP.keepDays}日以上過ぎて表示されていないページの既読と、${PROP.tombDays}日以上前の「未読に戻した」記録は消し、1つ 32KB の property 16 個に入る分まで)。</span>
         </div>
         <div class="field">
           <span class="lab">書き出し・読み込み</span>
@@ -3418,7 +3447,6 @@
         return;
       }
       if (act === "sync-now") { store.syncNow().then(() => toast(store.syncError ? "同期できませんでした" : "同期しました")); render(); return; }
-      if (act === "sync-after") { store.setDisplay({ syncAfter: +btn.dataset.v }); return; }
       if (act === "clean-old") {
         btn.disabled = true;
         store.cleanOldProps().then(n => toast(n ? `設定ページの古い property を ${n} 個消しました` : "消す property はありませんでした"), e => { toast("消せませんでした: " + (e.message || e)); btn.disabled = false; });
