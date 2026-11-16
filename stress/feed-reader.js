@@ -77,7 +77,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.13.0";
+  CFR.version = "2.14.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -343,19 +343,21 @@
         const d = await api("/rest/api/user/current");
         return { username: d.username, displayName: d.displayName || d.username };
       },
-      // 設定ページの content property をまとめて読む(一覧に値が含まれない版では1件ずつ読む)
+      // 設定ページの content property をまとめて読む(一覧に値が含まれない版では、足りない分を6件ずつ並べて読む)
       async listProps(pageId) {
         const d = await api(`/rest/api/content/${pageId}/property?limit=100&expand=version`);
-        const out = [];
-        for (const r of (d.results || [])) {
-          let value = r.value, version = r.version ? r.version.number : null;
-          if (value === undefined || version == null) {
+        const rows = (d.results || []).map(r => ({ key: r.key, value: r.value, version: r.version ? r.version.number : null }));
+        const missing = rows.filter(r => r.value === undefined || r.version == null);
+        let next = 0;
+        const worker = async () => {
+          while (next < missing.length) {
+            const r = missing[next++];
             const one = await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(r.key)}`);
-            value = one.value; version = one.version ? one.version.number : 1;
+            r.value = one.value; r.version = one.version ? one.version.number : 1;
           }
-          out.push({ key: r.key, value, version });
-        }
-        return out;
+        };
+        await Promise.all(Array.from({ length: Math.min(6, missing.length) }, worker));
+        return rows;
       },
       async getProp(pageId, key) {
         try {
@@ -647,10 +649,45 @@
       if (!initPromise) {
         initPromise = (async () => {
           try {
-            s.user = await source.getUser().catch(() => null);
-            const saved = await loadSaved();
+            let saved = null;
+            if (remoteMode()) {
+              // Confluence の既読(content property)は裏で読み、このブラウザに控えた前回の既読と設定で先に表示する。
+              // 届いたら合わせる(ほかの PC で付けた既読はそこで反映される)。控えがなければ届くまで待つ
+              const t0 = Date.now();
+              const remoteP = loadSaved();
+              remoteP.catch(() => {});
+              // 設定ページ(設定の編集だけ)では、変更がぶつからないように Confluence の内容を待ってから出す
+              const settingsOnly = o && o.fetch === false;
+              const [user, snap] = await Promise.all([source.getUser().catch(() => null), settingsOnly ? null : snapGet()]);
+              s.user = user;
+              if (snap) {
+                saved = snap;
+                s.syncing = true;
+                slog("このブラウザの控えで表示(Confluence の既読は裏で読み込み中)");
+                s.storage.fromSnap = true;
+                remoteP.then(remote => {
+                  s.storage.loadMs = Date.now() - t0;
+                  slog(`Confluence の既読を読み込みました(${((Date.now() - t0) / 1000).toFixed(1)}秒)`);
+                  s.syncing = false;
+                  if (remote) applySaved(remote); else emit("saved");
+                  writeSnap();
+                }, e => {
+                  s.syncing = false;
+                  s.saveError = "Confluence の既読を読み込めませんでした: " + (e.message || e);
+                  emit("saved");
+                }).then(() => remoteDone());
+              } else {
+                saved = await remoteP.finally(() => remoteDone());
+                s.storage.loadMs = Date.now() - t0; s.storage.fromSnap = false;
+                slog(`Confluence の既読を読み込みました(${((Date.now() - t0) / 1000).toFixed(1)}秒)`);
+              }
+            } else {
+              s.user = await source.getUser().catch(() => null);
+              saved = await loadSaved();
+            }
             // 保存がなければ空の設定から始める(検証ページでは CFR_INITIAL_STATE で初期値を渡せる)
             s.state = saved || normalizeState(window.CFR_INITIAL_STATE || null);
+            if (remoteMode() && !s.syncing && saved) writeSnap();
             lastSettings = settingsSig(s.state);
             try {
               if (remoteMode()) {
@@ -982,6 +1019,26 @@
     const remote = { ver: {}, sent: {} };   // property ごとの版と、最後に読み書きした内容
     const slog = (msg) => { s.storage.log.unshift(`${new Date().toTimeString().slice(0, 8)} ${msg}`); s.storage.log.length = Math.min(s.storage.log.length, 30); };
 
+    // Confluence に保存するときも、最後に読み書きした既読と設定をこのブラウザに控えておく(次に開いたときすぐ表示するため)
+    const snapKey = () => `snap|${location.origin}|${opts.profile}|${opts.settingsPage}`;
+    async function snapGet() {
+      try {
+        const rec = await stateGet(snapKey());
+        return rec && rec.value ? unpackState(rec.value) : null;
+      } catch (e) { return null; }
+    }
+    function writeSnap() {
+      if (!remoteMode()) return;
+      try {
+        const value = { f: 2, s: settingsOf(s.state), r: packRead(s.state.read) };
+        stateUpdate(snapKey(), () => ({ user: s.user && s.user.username, savedAt: Date.now(), value })).catch(() => {});
+      } catch (e) { /* 控えは書けなくても動く */ }
+    }
+    // Confluence の既読を読み終えるまでは書き込まない(読む前に書くと、ほかの PC の既読を確かめずに上書きを試みるため)
+    let remoteDone;
+    const remoteReady = new Promise(r => { remoteDone = r; });
+    s.syncing = false;
+
     async function loadSaved() {
       if (!remoteMode()) { s.storage.where = "browser"; return recordState(await stateGet(stateKey())); }
       s.storage.where = "confluence";
@@ -1125,7 +1182,7 @@
       if (lastSettings !== null && cur !== lastSettings) s.state.settingsAt = Date.now();
       lastSettings = cur;
       try {
-        if (remoteMode()) await saveRemote(); else await saveLocal();
+        if (remoteMode()) { await remoteReady; await saveRemote(); writeSnap(); } else await saveLocal();
         s.saveError = null;
         if (channel) channel.postMessage({ key: stateKey(), from: tabId });
       } catch (e) {
@@ -1138,6 +1195,9 @@
     async function reloadSaved() {
       const saved = await loadSaved().catch(() => null);
       if (!saved) return;
+      applySaved(saved);
+    }
+    function applySaved(saved) {
       const next = mergeStates(s.state, saved);
       const before = {};
       s.state.timelines.forEach(t => { before[t.id] = sigOf(t, opts.days); });
@@ -1145,7 +1205,8 @@
       lastSettings = settingsSig(next);
       emit("state");
       // 条件が変わった・増えたグループだけ取り直す
-      s.state.timelines.forEach(t => { if (before[t.id] !== sigOf(t, opts.days)) enqueue(t, false, true); });
+      // (取得を始める前なら、あとの全体の取得に任せる)
+      if (fetchStarted) s.state.timelines.forEach(t => { if (before[t.id] !== sigOf(t, opts.days)) enqueue(t, false, true); });
       // こちらにしかない既読があれば送る(変わった property だけ書くので、差がなければ通信しない)
       if (remoteMode()) scheduleSave();
     }
@@ -2337,7 +2398,8 @@
       const err = boardEl.querySelector('[data-sum="err"]');
       if (err) err.textContent = store.saveError ? `保存できませんでした: ${store.saveError}` : "";
       const stamp = boardEl.querySelector('[data-sum="stamp"]');
-      if (stamp && store.fetchedAt) stamp.textContent = `${store.fetchedAt.getHours()}:${String(store.fetchedAt.getMinutes()).padStart(2, "0")} 更新`;
+      if (stamp && store.syncing) stamp.textContent = "既読を読み込み中…";
+      else if (stamp && store.fetchedAt) stamp.textContent = `${store.fetchedAt.getHours()}:${String(store.fetchedAt.getMinutes()).padStart(2, "0")} 更新`;
       rowsOf(store.state).forEach(row => {
         const id = row.cat ? row.cat.id : "__loose__";
         const el = boardEl.querySelector(`[data-sum="${cssId(id)}"]`);
@@ -2378,7 +2440,7 @@
       // 描き直しで押したボタンが消えても、フォーカスをマクロの中に残す(ページ本体に落ちると Confluence のショートカットが動く)
       if (hadFocus && !shadow.activeElement) rowsEl.focus({ preventScroll: true });
       updateSummaries();
-      if (!stamp) boardEl.querySelector('[data-sum="stamp"]').textContent = "";
+      if (!stamp && !store.syncing) boardEl.querySelector('[data-sum="stamp"]').textContent = "";
       if (sc && sc.scrollTop !== pageTop) sc.scrollTop = pageTop;
 
       boardEl.querySelectorAll(".col-body").forEach(b => { if (colScroll[b.dataset.tl]) b.scrollTop = colScroll[b.dataset.tl]; });

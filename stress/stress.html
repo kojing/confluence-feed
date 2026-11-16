@@ -113,6 +113,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
         <div class="f"><label for="c-spaces">スペース数</label><input id="c-spaces" type="number" min="1" max="40" step="1"></div>
         <div class="f"><label for="c-read">既読の割合(%)</label><input id="c-read" type="number" min="0" max="100" step="5"></div>
         <div class="f"><label for="c-latency">1回の応答時間(ms)</label><input id="c-latency" type="number" min="0" max="5000" step="50"><small>社内サーバーの目安 300〜800</small></div>
+        <div class="f"><label for="c-propdelay">既読の読み込みの遅れ(ms)</label><input id="c-propdelay" type="number" min="0" max="20000" step="500"><small>property の一覧が重いときの再現</small></div>
         <div class="f"><label for="c-conc">同時取得数</label><input id="c-conc" type="number" min="1" max="10" step="1"><small>data-concurrency</small></div>
         <div class="actions">
           <button type="submit" class="primary">この条件で作り直す</button>
@@ -179,7 +180,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 <script>
 (function () {
   // ---------------- 条件 ----------------
-  const DEF = { groups: 20, cats: 4, pages: 6000, comments: 1500, spaces: 10, read: 35, latency: 400, conc: 3, limit: 50, max: 500 };
+  const DEF = { groups: 20, cats: 4, pages: 6000, comments: 1500, spaces: 10, read: 35, latency: 400, propdelay: 0, conc: 3, limit: 50, max: 500 };
   const K = { cfg: "cfr-stress-cfg", state: "cfr-stress-state", sim: "cfr-stress-sim" };
   const ss = {
     get(k) { try { return JSON.parse(sessionStorage.getItem(k) || "null"); } catch (e) { return null; } },
@@ -189,7 +190,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   let cfg = Object.assign({}, DEF, ss.get(K.cfg) || {});
   if (!cfg.createdAt) { cfg.createdAt = Date.now(); ss.set(K.cfg, cfg); }
 
-  const ids = { groups: "c-groups", cats: "c-cats", pages: "c-pages", comments: "c-comments", spaces: "c-spaces", read: "c-read", latency: "c-latency", conc: "c-conc" };
+  const ids = { groups: "c-groups", cats: "c-cats", pages: "c-pages", comments: "c-comments", spaces: "c-spaces", read: "c-read", latency: "c-latency", propdelay: "c-propdelay", conc: "c-conc" };
   Object.keys(ids).forEach(k => { document.getElementById(ids[k]).value = cfg[k]; });
 
   const mount = document.getElementById("mount");
@@ -289,7 +290,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
       const db = propsLoad();
       const m = /\/property\/([^?]+)/.exec(url);
       const key = m ? decodeURIComponent(m[1]) : null;
-      if (method === "GET" && !key) { plog("", `GET 一覧(${Object.keys(db).length} 個)`); return json({ results: Object.keys(db).map(k => ({ key: k, value: db[k].value, version: { number: db[k].version } })) }); }
+      if (method === "GET" && !key) { if (cfg.propdelay) await wait(+cfg.propdelay); plog("", `GET 一覧(${Object.keys(db).length} 個)`); return json({ results: Object.keys(db).map(k => ({ key: k, value: db[k].value, version: { number: db[k].version } })) }); }
       if (method === "GET") { plog("", `GET ${key}`); return db[key] ? json({ key, value: db[key].value, version: { number: db[key].version } }) : json({ message: "not found" }, 404); }
       const body = JSON.parse(init.body);
       const k = body.key || key, size = u8(JSON.stringify(body.value));
@@ -385,6 +386,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
     const groupsQ = Object.keys(stats.perGroup).length;
     document.getElementById("metrics").innerHTML = [
       tile("開いてから一覧が出るまで", M.firstCard == null ? "—" : fmt(Math.round(M.firstCard)), "ms", st && st.fromCache ? "ブラウザの控えから表示" : "控えなし(取得を待って表示)", grade(M.firstCard, 1000, 3000)),
+      tile("既読の読み込み", st && st.storage && st.storage.loadMs != null ? (st.storage.loadMs / 1000).toFixed(1) : (st && st.syncing ? "読み込み中" : "—"), st && st.storage && st.storage.loadMs != null ? "秒" : "", st && st.storage && st.storage.fromSnap ? "控えで先に表示し、裏で読み込み" : "読み込みを待って表示"),
       tile("取得が終わるまで", M.done == null ? (busy ? "取得中" : "—") : (M.done / 1000).toFixed(1), M.done == null ? "" : "秒", busy ? `残り ${busy} グループ` : "全グループ完了"),
       tile("ページ検索の回数", fmt(stats.search), "回", "開いてからの合計"),
       tile("手元に持っている件数", fmt(held), "件", uniq != null ? `重複なし ${fmt(uniq)} 件` : ""),
@@ -572,4 +574,4 @@ window.CFR.viewerDoc = function (p) {
     '<div id="header">Confluence(ダミーのヘッダー。小窓では隠れ、「ページ全体」で出ます)</div><div class="wrap"><h1>' + e(p.title) + '</h1><div class="by">最終更新: ' + e(who) + (p.kind === "comment" ? "" : " ・ v" + e(p.version)) + ' ・ ' + e(p.url) + '</div>' + body + '</div>';
 };
 </script>
-<script src="feed-reader.js?v=2.13.0"></script>
+<script src="feed-reader.js?v=2.14.0"></script>
