@@ -9,9 +9,11 @@
  *   グループ設定マクロ    … <div class="cfr-mount" data-cfr="settings"></div> + <script src>
  *
  * ■ 保存先
- *   data-settings-page(設定ページのID)を付けると、そのページの content property 17 個に保存する(PC 間で共通)。
+ *   既読と設定はこのブラウザ(IndexedDB)に保存し、data-sync-page(同期ページのID)の content property で PC 間を合わせる。
+ *   同期ページへの通信は遅い(1回数十秒)前提で、表示を待たせず、1つずつ・まとめて・裏で行う。
  *     cfr-meta       … グループの設定 { f:3, s:{ categories, timelines, editorHistory, display, settingsAt } }
  *     cfr-read-0〜f  … 既読をページIDで 16 に振り分けたもの { r:"<既読を詰めた文字列>" }
+ *     cfr-last       … 最後に書いた PC と最近の既読の操作 { pc, at, v:{各 property の版}, j:"<既読を詰めた文字列>", js:j が含む操作の始まり }
  *     既読 1件 = "ページID(36進).版(36進).操作時刻(2020年からの秒,36進)" をカンマ区切り(1件 15 文字前後)。
  *     content property は 1つ 32KB まで。1つが 30000 文字を超えるときは、表示されていないページ → 古い記録の順に落とす。
  *     保存のたびに、意味のなくなった記録(表示期間を14日以上過ぎて表示されていないページの既読、
@@ -77,7 +79,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.15.0";
+  CFR.version = "2.16.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -253,10 +255,20 @@
   function ConfluenceSource(opts) {
     const base = (window.AJS && typeof AJS.contextPath === "function") ? AJS.contextPath() : "";
 
+    // o.timeout(ms)を付けると、それより長い通信は打ち切る(AbortError)
     async function api(path, o) {
       const req = Object.assign({ credentials: "same-origin" }, o || {});
+      delete req.timeout;
       req.headers = Object.assign({ "Accept": "application/json", "X-Atlassian-Token": "no-check" }, (o && o.headers) || {});
-      const res = await fetch(base + path, req);
+      let timer = null;
+      if (o && o.timeout && typeof AbortController === "function") {
+        const ac = new AbortController();
+        req.signal = ac.signal;
+        timer = setTimeout(() => ac.abort(), o.timeout);
+      }
+      let res;
+      try { res = await fetch(base + path, req); }
+      finally { if (timer) clearTimeout(timer); }
       if (!res.ok) {
         const err = new Error(res.status === 404 ? "見つかりません (404)" : res.status === 403 ? "権限がありません (403)" : `${res.status} ${res.statusText}`);
         err.status = res.status;
@@ -343,41 +355,54 @@
         const d = await api("/rest/api/user/current");
         return { username: d.username, displayName: d.displayName || d.username };
       },
-      // 設定ページの content property をまとめて読む(一覧に値が含まれない版では、足りない分を6件ずつ並べて読む)
-      async listProps(pageId) {
-        const d = await api(`/rest/api/content/${pageId}/property?limit=100&expand=version`);
+      // ページの content property をまとめて読む(一覧に値が含まれない版では、足りない分を2件ずつ並べて読む)
+      async listProps(pageId, o) {
+        const to = o && o.timeout ? { timeout: o.timeout } : undefined;
+        const d = await api(`/rest/api/content/${pageId}/property?limit=100&expand=version`, to);
         const rows = (d.results || []).map(r => ({ key: r.key, value: r.value, version: r.version ? r.version.number : null }));
         const missing = rows.filter(r => r.value === undefined || r.version == null);
         let next = 0;
         const worker = async () => {
           while (next < missing.length) {
             const r = missing[next++];
-            const one = await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(r.key)}`);
+            const one = await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(r.key)}`, to);
             r.value = one.value; r.version = one.version ? one.version.number : 1;
           }
         };
-        await Promise.all(Array.from({ length: Math.min(6, missing.length) }, worker));
+        await Promise.all(Array.from({ length: Math.min(2, missing.length) }, worker));
         return rows;
       },
-      async getProp(pageId, key) {
+      async getProp(pageId, key, o) {
         try {
-          const d = await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(key)}`);
+          const d = await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(key)}`, o && o.timeout ? { timeout: o.timeout } : undefined);
           return { value: d.value, version: d.version ? d.version.number : 1 };
         } catch (e) { if (e.status === 404) return null; throw e; }
       },
-      async deleteProp(pageId, key) {
-        try { await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(key)}`, { method: "DELETE" }); return true; }
+      async deleteProp(pageId, key, o) {
+        try { await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(key)}`, { method: "DELETE", timeout: o && o.timeout }); return true; }
         catch (e) { if (e.status === 404) return false; throw e; }
       },
       // version が null なら新しく作る。版がずれていると 409
-      async putProp(pageId, key, value, version) {
+      async putProp(pageId, key, value, version, o) {
         const headers = { "Content-Type": "application/json" };
+        const timeout = o && o.timeout;
         if (version == null) {
-          const d = await api(`/rest/api/content/${pageId}/property`, { method: "POST", headers, body: JSON.stringify({ key, value }) });
+          const d = await api(`/rest/api/content/${pageId}/property`, { method: "POST", headers, timeout, body: JSON.stringify({ key, value }) });
           return d.version.number;
         }
-        const d = await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(key)}`, { method: "PUT", headers, body: JSON.stringify({ key, value, version: { number: version + 1 } }) });
+        const d = await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(key)}`, { method: "PUT", headers, timeout, body: JSON.stringify({ key, value, version: { number: version + 1 } }) });
         return d.version.number;
+      },
+      // ページを閉じるときの書き込み(結果は待てない)。送れたら true
+      putKeepalive(pageId, key, value, version) {
+        try {
+          fetch(`${base}/rest/api/content/${pageId}/property/${encodeURIComponent(key)}`, {
+            method: "PUT", credentials: "same-origin", keepalive: true,
+            headers: { "Content-Type": "application/json", "Accept": "application/json", "X-Atlassian-Token": "no-check" },
+            body: JSON.stringify({ key, value, version: { number: version + 1 } })
+          }).catch(() => {});
+          return true;
+        } catch (e) { return false; }
       },
       // グループの条件で更新を取得する。includeComments ならコメントの更新も合わせて返す
       async fetchTimeline(tl, o) {
@@ -656,35 +681,33 @@
             s.user = await source.getUser().catch(() => null);
             await loadSyncInfo();
             let saved = await loadLocal().catch(() => null);
-            let pulled = false;
-            if (!saved && syncOn()) {
-              // このブラウザに記録がないとき(初めて開く PC・控えを消したとき)だけ、同期ページを読み終えてから表示する
-              s.syncing = true;
-              try {
-                const { st, empty } = await pull();
-                saved = st; pulled = true;
-                syncInfo.lastSyncAt = Date.now();
-                syncInfo.seenAt = (lastSeen && lastSeen.at) || 0;
-                if (empty) pushAll();   // 同期ページが空(以前の保存先から引き継いだ・使い始め): このブラウザの内容を書いておく
-              } catch (e) {
-                s.syncError = "同期ページを読めませんでした: " + (e.message || e);
-              }
-              s.syncing = false;
-            }
-            // 保存がなければ空の設定から始める(検証ページでは CFR_INITIAL_STATE で初期値を渡せる)
+            // このブラウザに記録がない(初めて開く PC・控えを消した)ときは、同期ページから設定と既読を読むまで「読み込み中」を出す
             const first = !saved;
             s.state = saved || normalizeState(window.CFR_INITIAL_STATE || null);
             lastSettings = settingsSig(s.state);
             try { const pk = packState(s.state); s.storage.bytes = pk.bytes; s.storage.count = pk.count; } catch (e) {}
             updateRemoteInfo();
-            if (first || pulled) scheduleSave();   // 同期ページから読んだ内容・使い始めの内容をこのブラウザに保存
-            // 最後に既読を書いたのが別の PC なら、表示は待たずに裏で同期する
-            // (設定ページは開くたびに。このブラウザでまだ一度も同期していなければ必ず)
-            // 設定ページだけのとき(タイムライン表示がない)は開くたびに同期する
-            const settingsOnly = !wantFetch;
-            if (syncOn() && !first && !pulled) {
-              if (settingsOnly || !syncInfo.lastSyncAt) s.syncNow();
-              else s.checkRemote();   // 表示は待たない
+            if (first) scheduleSave();
+            if (syncOn()) {
+              if (first || !syncInfo.lastSyncAt) {
+                // 一度も同期していない: 同期ページ全体を読む(数十秒かかってもよいように、表示は待たない)
+                s.sync.initial = first;
+                runSync("初回の読み込み", async () => {
+                  try {
+                    const { st, empty } = await pullAll();
+                    if (st) applySaved(st, true);
+                    syncInfo.lastSyncAt = syncInfo.lastCheckAt = Date.now();
+                    syncInfo.seenAt = (lastSeen && lastSeen.at) || 0;
+                    if (lastSeen) { journal.j = lastSeen.j || ""; journal.js = lastSeen.js || 0; const jo = unpackRead(journal.j); if (Object.keys(jo).length) applyOps(jo, null); }
+                    if (empty) markAll();   // 同期ページが空(以前の保存先から引き継いだ・使い始め): このブラウザの内容を書く
+                    ok();
+                  } catch (e) { fail("同期ページを読めませんでした", e); }
+                  finally { s.sync.initial = false; saveSyncInfo(); emit("state"); }
+                });
+              } else {
+                if (pendingCount()) flushPush();   // 前回送れなかった分
+                check();                          // 最後に書いた PC を確かめる(表示は待たない)
+              }
             }
             markShown();
             listenOtherTabs();
@@ -997,29 +1020,44 @@
       if (patch.collapsed === false) s.state.timelines.filter(t => t.categoryId === id && s.status[t.id] === "queued").forEach(t => enqueue(t, true));
     };
 
-    function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 600); }
+    function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 200); }
+    // 離れるときは、ためている保存をすぐ行う
+    const flushLocalNow = () => { if (saveTimer) { clearTimeout(saveTimer); flush(); } };
 
     const stateKey = () => `${location.origin}|${(s.user && s.user.username) || "_"}|${opts.profile}`;
     const tabId = Math.random().toString(36).slice(2);
     let channel = null;
 
     // ==== 保存 ====
-    // 既読と設定の本体は、このブラウザ(IndexedDB)に持つ(残すルールは同期ページと同じ)。
-    // 同期ページ(content property 17 個)は PC の間で合わせるためだけに使う:
-    //   ・既読を付けるたびに、そのページの入る property と「最後に書いた PC」(cfr-last)を同期ページに書く(競合は考えず上書き)
-    //   ・開いたとき・戻ったときに cfr-last(数十バイト)だけを読み、最後に書いたのが別の PC なら同期ページ全体を読んで取り込む
+    // 既読と設定の本体は、このブラウザ(IndexedDB)に持つ(残すルールは同期ページと同じ)。表示はいつもここから行う。
+    // 同期ページ(content property)は PC の間で合わせるためだけに使う。同期ページへの通信は1回に数十秒かかってもよいように:
+    //   ・表示も操作も同期ページを待たない(初めての PC だけ「読み込み中」を出して待つ)
+    //   ・同期ページへの通信は、ブラウザ全体(タブをまたいで)で1つずつ順番に行う(Confluence の他の通信をふさがない)
+    //   ・書き込みは数秒ためてまとめ、未送信の分はこのブラウザに記録して、閉じても次に開いたときに送る
+    //   ・開いたとき・しばらくして戻ったときは cfr-last(数十バイト)だけを読み、別の PC が書いていれば変わった property だけを読む
     const syncPage = () => opts.syncPage || opts.settingsPage;   // 同期ページ(data-sync-page。なければ以前の設定ページ)
-    const syncOn = () => !!(syncPage() && source.listProps && source.putProp);
+    const syncOn = () => !!(syncPage() && source.listProps && source.putProp && source.getProp);
     s.storage = { where: "browser", bytes: 0, count: 0, props: [], dropped: 0, log: [], lastSyncAt: 0, lastShownAt: 0, loadMs: null };
-    s.syncing = false;
+    s.syncing = false;      // 同期ページの通信中
     s.syncError = null;
+    // 同期の状態(画面に出す): job 実行中の作業 / pending 未送信の property 数 / times 通信ごとの所要時間(ms) / initial 初めての PC で読み込み中
+    s.sync = { job: null, pending: 0, times: {}, lastOkAt: 0, lastCheckAt: 0, initial: false };
     const remote = { ver: {}, sent: {} };   // 同期ページの property ごとの版と、最後に読み書きした内容
     const slog = (msg) => { s.storage.log.unshift(`${new Date().toTimeString().slice(0, 8)} ${msg}`); s.storage.log.length = Math.min(s.storage.log.length, 30); };
+    const SYNC = {
+      pushDelay: 8000,         // 最後の操作からこれだけ待ってまとめて書く
+      pushMaxWait: 30000,      // 操作が続いても、これより長くはためない
+      recheckAfter: 5 * 60000, // 画面に戻ったとき、前回の確認からこれ以上たっていれば確かめる
+      timeout: 120000,         // 1回の通信の打ち切り
+      retry: [60000, 5 * 60000, 15 * 60000],   // 失敗したときの再試行の間隔
+      slowMs: 5000             // これより遅ければ「同期ページが重い」と知らせる
+    };
+    const KEY_LAST = "cfr-last";   // 最後に既読・設定を書いた PC と時刻と、そのときの各 property の版 { pc, at, v }
+    const allKeys = () => [SPLIT.keyMeta].concat(Array.from({ length: SPLIT.shards }, (_, i) => SPLIT.keyRead(i)));
 
-    // 前回の同期・取り込んだ cfr-last の時刻・property の版(このブラウザに記録)
+    // 前回の同期・取り込んだ cfr-last の時刻・property の版・未送信の property(このブラウザに記録)
     const syncKey = () => `sync|${stateKey()}`;
-    const syncInfo = { lastShownAt: 0, lastSyncAt: 0, seenAt: 0, page: null };
-    const KEY_LAST = "cfr-last";   // 最後に既読・設定を書いた PC と時刻 { pc, at }
+    const syncInfo = { lastShownAt: 0, lastSyncAt: 0, seenAt: 0, lastCheckAt: 0, lastOkAt: 0, page: null };
     // この PC(ブラウザ)の名札。一度作ったらこのブラウザに残す
     const myPc = (() => {
       if (window.CFR_PC_ID) return String(window.CFR_PC_ID);   // 負荷検証で別の PC をまねるとき
@@ -1032,50 +1070,76 @@
       let rec = null;
       try { rec = await stateGet(syncKey()); } catch (e) { rec = null; }
       if (rec && rec.page === syncPage()) {
-        syncInfo.lastShownAt = rec.lastShownAt || 0;
-        syncInfo.lastSyncAt = rec.lastSyncAt || 0;
-        syncInfo.seenAt = rec.seenAt || 0;
+        ["lastShownAt", "lastSyncAt", "seenAt", "lastCheckAt", "lastOkAt"].forEach(k => { syncInfo[k] = rec[k] || 0; });
         remote.ver = Object.assign({}, rec.ver || {});
+        const pd = rec.pend || {};
+        (pd.ids || []).forEach(id => pend.ids.add(id));
+        pend.meta = !!pd.meta; pend.all = !!pd.all;
+        if (rec.journal) { journal.j = rec.journal.j || ""; journal.js = rec.journal.js || 0; }
       }
       syncInfo.page = syncPage();
+      reflectSync();
+    }
+    function reflectSync() {
       s.storage.lastShownAt = syncInfo.lastShownAt;
       s.storage.lastSyncAt = syncInfo.lastSyncAt;
+      s.sync.lastOkAt = syncInfo.lastOkAt;
+      s.sync.lastCheckAt = syncInfo.lastCheckAt;
+      s.sync.pending = pendingCount();
     }
     function saveSyncInfo() {
-      s.storage.lastShownAt = syncInfo.lastShownAt;
-      s.storage.lastSyncAt = syncInfo.lastSyncAt;
-      const rec = { lastShownAt: syncInfo.lastShownAt, lastSyncAt: syncInfo.lastSyncAt, seenAt: syncInfo.seenAt, page: syncInfo.page, ver: Object.assign({}, remote.ver) };
-      stateUpdate(syncKey(), () => rec).catch(() => {});
+      reflectSync();
+      const rec = Object.assign({}, syncInfo, { ver: Object.assign({}, remote.ver), pend: { ids: Array.from(pend.ids), meta: pend.meta, all: pend.all }, journal: Object.assign({}, journal) });
+      return stateUpdate(syncKey(), () => rec).catch(() => {});
     }
     const markShown = () => { syncInfo.lastShownAt = Date.now(); saveSyncInfo(); };
-    // 最後に書いた PC を確かめる: 別の PC が、前回取り込んだあとに書いていれば同期ページ全体を読む
-    let lastCheck = 0;
-    s.checkRemote = async () => {
-      if (!syncOn() || !source.getProp || s.syncing) return;
-      lastCheck = Date.now();
-      try {
-        const r = await source.getProp(syncPage(), KEY_LAST);
-        if (r) remote.ver[KEY_LAST] = r.version;
-        const last = r && r.value;
-        s.storage.lastWriter = last || null;
-        if (last && last.pc !== myPc && (last.at || 0) > (syncInfo.seenAt || 0)) {
-          slog(`別の PC(${last.pc})が ${new Date(last.at).toTimeString().slice(0, 5)} に書いていたので同期します`);
-          await s.syncNow();
-        } else emit("saved");
-      } catch (e) {
-        slog("最後に書いた PC を確かめられませんでした: " + (e.message || e));
-      }
-    };
 
     async function loadLocal() { return recordState(await stateGet(stateKey())); }
 
-    // ---- 同期ページを読む ----
-    let lastSeen = null;   // 同期ページを読んだときの cfr-last
+    // ---- 同期ページへの通信は1つずつ(このブラウザのタブをまたいで順番に) ----
+    let qTail = Promise.resolve();
+    function runSync(name, fn) {
+      const job = async () => {
+        s.sync.job = name; s.syncing = true; emit("saved");
+        try { return await fn(); }
+        finally { s.sync.job = null; s.syncing = false; emit("saved"); }
+      };
+      const locked = () => (navigator.locks && navigator.locks.request) ? navigator.locks.request("cfr-sync|" + stateKey(), job) : job();
+      const p = qTail.then(locked, locked);
+      qTail = p.catch(() => {});
+      return p;
+    }
+    // 1回の通信。所要時間を記録し、打ち切りを付ける
+    async function call(kind, fn) {
+      const t0 = Date.now();
+      try { return await fn({ timeout: SYNC.timeout }); }
+      finally { s.sync.times[kind] = Date.now() - t0; }
+    }
+    const fail = (what, e) => {
+      s.syncError = `${what}: ${e.name === "AbortError" ? "時間がかかりすぎたので打ち切りました" : (e.message || e)}`;
+      slog(s.syncError);
+      scheduleRetry();
+    };
+    const ok = () => { s.syncError = null; syncInfo.lastOkAt = Date.now(); retryStep = 0; };
+    let retryTimer = null, retryStep = 0;
+    function scheduleRetry() {
+      clearTimeout(retryTimer);
+      const wait = SYNC.retry[Math.min(retryStep++, SYNC.retry.length - 1)];
+      retryTimer = setTimeout(() => { if (document.visibilityState !== "hidden") { flushPush(); check(true); } }, wait);
+    }
+
+    // ---- 読む ----
+    // 同期ページ全体を読む(初めての PC・今すぐ同期・cfr-last に版の一覧がないとき)
+    let lastSeen = null;
     async function pullFrom(page, own) {
-      const props = await source.listProps(page);
-      let meta = null, read = {}, found = false;
+      const props = await call("list", o => source.listProps(page, o));
+      let meta = null, read = {}, found = false, jops = {};
       props.forEach(p => {
-        if (own && p.key === KEY_LAST) { remote.ver[p.key] = p.version; lastSeen = p.value; s.storage.lastWriter = p.value || null; return; }
+        if (p.key === KEY_LAST) {
+          jops = unpackRead((p.value && p.value.j) || "");   // 最近の既読の操作(16 個の property より新しいことがある)
+          if (own) { remote.ver[p.key] = p.version; lastSeen = p.value; s.storage.lastWriter = p.value ? { pc: p.value.pc, at: p.value.at } : null; }
+          return;
+        }
         if (p.key !== SPLIT.keyMeta && p.key.indexOf("cfr-read-") !== 0) return;
         found = true;
         if (own) { remote.ver[p.key] = p.version; remote.sent[p.key] = JSON.stringify(p.value); }
@@ -1083,11 +1147,12 @@
         else Object.assign(read, unpackRead(p.value && p.value.r));
       });
       if (!found) return null;
-      return normalizeState(Object.assign({}, meta && meta.s, { read }));
+      return normalizeState(Object.assign({}, meta && meta.s, { read: mergeOps(read, jops) }));
     }
     // 同期ページが空なら、以前の保存先(設定ページの content property)から引き継ぐ
-    async function pull() {
+    async function pullAll() {
       const t0 = Date.now();
+      lastSeen = null;
       let st = await pullFrom(syncPage(), true);
       const empty = !st;
       let from = "同期ページ";
@@ -1096,46 +1161,132 @@
         if (st) from = "以前の保存先(設定ページ)";
       }
       s.storage.loadMs = Date.now() - t0;
-      slog(st ? `${from}から読み込み(${(s.storage.loadMs / 1000).toFixed(1)}秒・既読 ${Object.keys(st.read).length.toLocaleString()} 件)` : "同期ページは空でした");
+      slog(st ? `${from}をすべて読み込み(${(s.storage.loadMs / 1000).toFixed(1)}秒・既読 ${Object.keys(st.read).length.toLocaleString()} 件)` : "同期ページは空でした");
       return { st, empty };
     }
-    // 同期: 同期ページを読んでこのブラウザに取り込む。同期ページが空なら、このブラウザの内容をすべて書く
-    let syncPromise = null;
+    // 変わった property だけを読む(cfr-last に書いた側の版の一覧と、こちらが知っている版を比べる)
+    async function pullChanged(last) {
+      const keys = allKeys().filter(k => last.v[k] != null && last.v[k] !== remote.ver[k]);
+      if (!keys.length) return null;
+      let meta = null, read = {};
+      for (const k of keys) {
+        const r = await call("get", o => source.getProp(syncPage(), k, o));
+        if (!r) continue;
+        remote.ver[k] = r.version; remote.sent[k] = JSON.stringify(r.value);
+        if (k === SPLIT.keyMeta) meta = r.value;
+        else Object.assign(read, unpackRead(r.value && r.value.r));
+      }
+      slog(`別の PC(${last.pc})の書き込みから ${keys.length} 個を読み込み`);
+      // 設定を読まなかったときは今の設定のまま(既読だけ合わせる)
+      const base = meta ? meta.s : Object.assign({}, settingsOf(s.state), { settingsAt: 0 });
+      return normalizeState(Object.assign({}, base, { read }));
+    }
+    // ---- cfr-last: 最後に書いた PC と、最近の既読の操作(ジャーナル) ----
+    // { pc, at, v: 各 property の版, j: 最近の既読の操作(既読と同じ詰め方), js: j がこの時刻以降の操作をすべて含む }
+    // 書く側は既読の操作を j に足して cfr-last だけを書く(1回の通信)。読む側も cfr-last を読むだけで取り込める。
+    // j が大きくなったら(JMAX)、j の分を 16 個の property に書き移して j を空にする(たまにだけ)
+    const JMAX = 24000;
+    const journal = { j: "", js: 0 };   // 最後に読み書きした cfr-last の j と js(このブラウザに記録)
+    // 既読の操作を合わせる(操作の新しい方)
+    const mergeOps = (a, b) => { const out = Object.assign({}, a); Object.keys(b).forEach(id => { if (!out[id] || (b[id].t || 0) >= (out[id].t || 0)) out[id] = b[id]; }); return out; };
+    // 大きすぎるときは古い操作から落とし、落とした分だけ js を進める(js より前は 16 個の property を読む)
+    function fitJournal(ops, js) {
+      let ids = Object.keys(ops).sort((x, y) => (ops[y].t || 0) - (ops[x].t || 0));
+      let packed = packRead(ops);
+      while (packed.length > JMAX && ids.length) {
+        const cut = ids.splice(Math.floor(ids.length * 0.8));
+        js = Math.max(js, (ops[cut[0]].t || 0) * 1 + 1);
+        const keep = {}; ids.forEach(id => { keep[id] = ops[id]; });
+        ops = keep; packed = packRead(ops);
+      }
+      return { j: packed, js };
+    }
+    // 取り込む: 既読の操作(と、必要なら設定)を合わせる
+    function applyOps(ops, meta) {
+      if (!Object.keys(ops).length && !meta) return;
+      const base = meta ? meta.s : Object.assign({}, settingsOf(s.state), { settingsAt: 0 });
+      applySaved(normalizeState(Object.assign({}, base, { read: ops })), true);
+    }
+    // cfr-last を取り込む。j で足りないとき(前回の同期より前に j が切り詰められていた)は、変わった property を読む
+    async function takeLast(last, versionOfLast) {
+      if (versionOfLast != null) remote.ver[KEY_LAST] = versionOfLast;
+      s.storage.lastWriter = { pc: last.pc, at: last.at };
+      journal.j = last.j || ""; journal.js = last.js || 0;
+      if ((last.at || 0) <= (syncInfo.seenAt || 0)) return false;
+      let ops = unpackRead(last.j || ""), meta = null;
+      const covered = (last.js || 0) <= (syncInfo.seenAt || 0) && syncInfo.seenAt > 0;
+      if (!covered && last.pc !== myPc) {
+        const st = last.v ? await pullChanged(last) : (await pullAll()).st;
+        if (st) { ops = mergeOps(st.read, ops); if (st.settingsAt) meta = { s: settingsOf(st) }; }
+      } else if (last.v && last.v[SPLIT.keyMeta] != null && last.v[SPLIT.keyMeta] !== remote.ver[SPLIT.keyMeta]) {
+        // 設定が変わっていた
+        const r = await call("get", o => source.getProp(syncPage(), SPLIT.keyMeta, o));
+        if (r) { remote.ver[SPLIT.keyMeta] = r.version; remote.sent[SPLIT.keyMeta] = JSON.stringify(r.value); meta = r.value; }
+      }
+      applyOps(ops, meta);
+      if (last.pc !== myPc) slog(`別の PC(${last.pc})の書き込みを取り込み(既読の操作 ${Object.keys(ops).length} 件${meta ? "・設定" : ""})`);
+      syncInfo.seenAt = Math.max(syncInfo.seenAt || 0, last.at || 0);
+      syncInfo.lastSyncAt = Date.now();
+      return true;
+    }
+    // 確かめる: cfr-last だけを読み、前回取り込んだあとの書き込みがあれば取り込む
+    function check(force) {
+      if (!syncOn()) return Promise.resolve();
+      return runSync("確認", async () => {
+        // 別のタブがついさっき確かめていれば省く
+        const saved = await stateGet(syncKey()).catch(() => null);
+        if (!force && saved && saved.page === syncPage() && Date.now() - (saved.lastCheckAt || 0) < 20000) return;
+        try {
+          const r = await call("check", o => source.getProp(syncPage(), KEY_LAST, o));
+          syncInfo.lastCheckAt = Date.now();
+          if (!r) {
+            // 同期ページが空(作ったばかり・作り直した): このブラウザの内容をすべて書く
+            if (s.state.timelines.length || Object.keys(s.state.read).length) { slog("同期ページが空なので、このブラウザの内容を書きます"); markAll(); }
+            ok(); return;
+          }
+          await takeLast(r.value || {}, r.version);
+          ok();
+        } catch (e) { fail("同期ページを確認できませんでした", e); }
+        finally { saveSyncInfo(); }
+      });
+    }
+    // 今すぐ同期: 未送信の分を書いてから、同期ページ全体を読んで取り込む
     s.syncNow = () => {
       if (!syncOn()) return Promise.resolve();
-      if (syncPromise) return syncPromise;
-      s.syncing = true; emit("saved");
-      syncPromise = (async () => {
+      flushPush();
+      return runSync("すべて読み込み", async () => {
         try {
-          const { st, empty } = await pull();
-          if (st) applySaved(st, true);
-          syncInfo.lastSyncAt = Date.now();
+          const { st, empty } = await pullAll();
+          let ops = st ? st.read : {};
+          if (lastSeen) { ops = mergeOps(ops, unpackRead(lastSeen.j || "")); journal.j = lastSeen.j || ""; journal.js = lastSeen.js || 0; }
+          if (st) applySaved(Object.assign({}, st, { read: ops }), true);
+          syncInfo.lastSyncAt = syncInfo.lastCheckAt = Date.now();
           syncInfo.seenAt = Math.max(syncInfo.seenAt || 0, (lastSeen && lastSeen.at) || 0);
-          s.syncError = null;
-          if (empty) pushAll();
-        } catch (e) {
-          s.syncError = "同期ページを読めませんでした: " + (e.message || e);
-          slog(s.syncError);
-        } finally {
-          s.syncing = false; syncPromise = null;
-          saveSyncInfo();
-          emit("saved");
-        }
-      })();
-      return syncPromise;
+          if (empty) markAll();
+          ok();
+        } catch (e) { fail("同期ページを読めませんでした", e); }
+        finally { saveSyncInfo(); }
+      });
     };
+    s.checkRemote = () => check(true);
 
-    // ---- 同期ページに書く(既読を付けるたび。競合は考えず、版がずれていたら今の版を読んで上書きする) ----
-    const dirty = new Set();
-    let pushTimer = null, pushing = false;
+    // ---- 書く: 数秒ためて、cfr-last(ジャーナル)を1回書く。競合は考えず、版がずれていたら今の内容と合わせて上書きする ----
+    let pushTimer = null, firstDirtyAt = 0;
+    const pend = { ids: new Set(), meta: false, all: false };   // 同期ページにまだ書いていない既読のページ・設定・すべて
     const readKeysOf = ids => Array.from(new Set(ids.map(id => SPLIT.keyRead(shardOf(id)))));
-    function queuePush(keys) {
-      if (!syncOn() || !keys.length) return;
-      keys.forEach(k => dirty.add(k));
+    function schedulePush(soon) {
+      saveSyncInfo();
+      const now = Date.now();
+      if (!firstDirtyAt) firstDirtyAt = now;
       clearTimeout(pushTimer);
-      pushTimer = setTimeout(pushNow, 300);   // まとめて既読にしたときは1回にまとめる
+      const wait = soon ? 0 : Math.max(0, Math.min(SYNC.pushDelay, firstDirtyAt + SYNC.pushMaxWait - now));
+      pushTimer = setTimeout(flushPush, wait);
+      emit("saved");
     }
-    function pushAll() { queuePush([SPLIT.keyMeta].concat(Array.from({ length: SPLIT.shards }, (_, i) => SPLIT.keyRead(i)))); }
+    function markIds(ids) { if (!syncOn() || !ids.length) return; ids.forEach(id => pend.ids.add(id)); schedulePush(false); }
+    function markMeta() { if (!syncOn()) return; pend.meta = true; schedulePush(false); }
+    function markAll() { if (!syncOn()) return; pend.all = true; schedulePush(true); }
+    const pendingCount = () => pend.ids.size + (pend.meta ? 1 : 0) + (pend.all ? 1 : 0);
     function propValue(key, shown) {
       if (key === SPLIT.keyMeta) return { f: 3, s: settingsOf(s.state) };
       const i = parseInt(key.slice("cfr-read-".length), 16);
@@ -1143,67 +1294,114 @@
       Object.keys(read).forEach(id => { if (shardOf(id) === i) entries.push([id, read[id]]); });
       return packShard(entries, shown).value;
     }
-    async function putOverwrite(key, value) {
+    // 1つの property を書く(内容が同じなら書かない)。版がずれていたら今の版で書き直す
+    async function writeProp(key, value) {
+      const str = JSON.stringify(value);
+      if (remote.sent[key] === str) return;
+      if (remote.ver[key] == null && key !== SPLIT.keyMeta && !(value.r || "").length) { remote.sent[key] = str; return; }   // 空のものは作らない
       const page = syncPage();
       try {
-        remote.ver[key] = await source.putProp(page, key, value, remote.ver[key] == null ? null : remote.ver[key]);
+        remote.ver[key] = await call("put", o => source.putProp(page, key, value, remote.ver[key] == null ? null : remote.ver[key], o));
       } catch (e) {
         if (![400, 404, 409].includes(e.status)) throw e;
-        const cur = await source.getProp(page, key);   // 版がずれていた・既にあった・消えていた
-        remote.ver[key] = await source.putProp(page, key, value, cur ? cur.version : null);
+        const cur = await call("get", o => source.getProp(page, key, o));
+        remote.ver[key] = await call("put", o => source.putProp(page, key, value, cur ? cur.version : null, o));
       }
+      remote.sent[key] = str;
+      slog(`書き込み: ${key}(v${remote.ver[key]}・${(utf8Len(str) / 1024).toFixed(1)}KB・${(s.sync.times.put / 1000).toFixed(1)}秒)`);
     }
-    async function pushNow() {
-      pushTimer = null;
-      if (pushing) { pushTimer = setTimeout(pushNow, 300); return; }
-      const keys = Array.from(dirty);
-      dirty.clear();
-      if (!keys.length) return;
-      pushing = true;
-      try {
+    const versions = () => { const v = {}; allKeys().forEach(k => { if (remote.ver[k] != null) v[k] = remote.ver[k]; }); return v; };
+    let pushQueued = false;
+    function flushPush() {
+      clearTimeout(pushTimer); pushTimer = null; firstDirtyAt = 0;
+      if (!syncOn() || !pendingCount() || pushQueued) return Promise.resolve();
+      pushQueued = true;
+      return runSync("書き込み", async () => {
+        pushQueued = false;
+        const ids = Array.from(pend.ids), doMeta = pend.meta, doAll = pend.all;
         const shown = shownIds();
-        let wrote = 0;
-        const at = Date.now();
-        await Promise.all(keys.map(async key => {
-          const value = propValue(key, shown), str = JSON.stringify(value);
-          if (remote.sent[key] === str) return;
-          await putOverwrite(key, value);
-          remote.sent[key] = str; wrote++;
-          slog(`書き込み: ${key}(v${remote.ver[key]}・${(utf8Len(str) / 1024).toFixed(1)}KB)`);
-        }).concat([putOverwrite(KEY_LAST, { pc: myPc, at }).then(() => { s.storage.lastWriter = { pc: myPc, at }; })]));
-        // 自分の書き込みは取り込み済みとして扱う
-        syncInfo.seenAt = Math.max(syncInfo.seenAt || 0, at);
-        s.syncError = null;
-      } catch (e) {
-        keys.forEach(k => dirty.add(k));   // 次に書くときにまとめて書き直す
-        s.syncError = "同期ページに書き込めませんでした: " + (e.message || e);
-        slog(s.syncError);
-      } finally {
-        pushing = false;
-        updateRemoteInfo();
-        saveSyncInfo();
-        emit("saved");
+        try {
+          const at = Date.now();
+          let ops = {};
+          ids.forEach(id => { if (s.state.read[id]) ops[id] = s.state.read[id]; });
+          let jOps = mergeOps(unpackRead(journal.j || ""), ops), js = journal.js || at;
+          // 1) すべて(同期ページが空のとき)・設定
+          if (doAll || doMeta) await writeProp(SPLIT.keyMeta, propValue(SPLIT.keyMeta, shown));
+          // 2) すべて書くとき、または j が大きくなったときは、16 個の property に書き移して j を空にする
+          const moveIds = doAll ? null : (packRead(jOps).length > JMAX ? Object.keys(jOps) : null);
+          if (doAll || moveIds) {
+            const keys = doAll ? allKeys().filter(k => k !== SPLIT.keyMeta) : readKeysOf(moveIds);
+            for (const key of keys) await writeProp(key, propValue(key, shown));
+            jOps = {}; js = at;
+            slog(doAll ? "このブラウザの内容を同期ページにすべて書きました" : `最近の既読を ${keys.length} 個の property に書き移しました`);
+          }
+          // 3) cfr-last を書く。版がずれていたら(前回確かめたあとに別の PC が書いていた)、その j と合わせて書き直す
+          const make = () => Object.assign({ pc: myPc, at, v: versions() }, fitJournal(jOps, js));
+          let other = null;
+          try {
+            remote.ver[KEY_LAST] = await call("put", o => source.putProp(syncPage(), KEY_LAST, make(), remote.ver[KEY_LAST] == null ? null : remote.ver[KEY_LAST], o));
+          } catch (e) {
+            if (![400, 404, 409].includes(e.status)) throw e;
+            const cur = await call("get", o => source.getProp(syncPage(), KEY_LAST, o));
+            if (cur && cur.value) {
+              other = cur.value;
+              jOps = mergeOps(unpackRead(other.j || ""), jOps);
+              js = Math.max(js, other.js || 0);
+            }
+            remote.ver[KEY_LAST] = await call("put", o => source.putProp(syncPage(), KEY_LAST, make(), cur ? cur.version : null, o));
+          }
+          const wrote = make();
+          // 書けた分を未送信から外す(書いているあいだに付いた既読は残す)
+          ids.forEach(id => { const c = s.state.read[id], o = ops[id]; if (!o || !c || (c.t === o.t && c.v === o.v)) pend.ids.delete(id); });
+          if (doMeta) pend.meta = false;
+          if (doAll) pend.all = false;
+          // 別の PC の書き込みを、ここで合わせて取り込む
+          if (other && other.pc !== myPc && (other.at || 0) > (syncInfo.seenAt || 0)) {
+            slog(`書き込みのあいだに別の PC(${other.pc})が書いていたので、合わせて取り込みます`);
+            await takeLast(other, null);
+          }
+          journal.j = wrote.j; journal.js = wrote.js;
+          s.storage.lastWriter = { pc: myPc, at };
+          syncInfo.seenAt = Math.max(syncInfo.seenAt || 0, at);
+          ok();
+        } catch (e) { fail("同期ページに書き込めませんでした", e); }
+        finally { updateRemoteInfo(); saveSyncInfo(); emit("saved"); }
+      });
+    }
+    // ページを閉じるときは、未送信の既読を cfr-last に keepalive で送っておく(1回の通信。届いたかは次に開いたときに確かめる)
+    function flushOnLeave() {
+      if (!syncOn() || !pend.ids.size || !source.putKeepalive || remote.ver[KEY_LAST] == null) return;
+      const ops = {};
+      pend.ids.forEach(id => { if (s.state.read[id]) ops[id] = s.state.read[id]; });
+      const at = Date.now();
+      const value = Object.assign({ pc: myPc, at, v: versions() }, fitJournal(mergeOps(unpackRead(journal.j || ""), ops), journal.js || at));
+      if (source.putKeepalive(syncPage(), KEY_LAST, value, remote.ver[KEY_LAST])) {
+        remote.ver[KEY_LAST] += 1;   // 届いていればこの版。届いていなければ次の書き込みで版のずれとして直る
+        journal.j = value.j; journal.js = value.js;
       }
+      saveSyncInfo();   // 未送信の記録は残す(次に開いたときにもう一度書く。同じ内容なので害はない)
     }
     function updateRemoteInfo() {
-      s.storage.props = [SPLIT.keyMeta].concat(Array.from({ length: SPLIT.shards }, (_, i) => SPLIT.keyRead(i))).map(key => {
+      s.storage.props = allKeys().map(key => {
         const str = remote.sent[key] || "";
         let count = 0;
         if (key !== SPLIT.keyMeta && str) { try { const r = JSON.parse(str).r || ""; count = r ? r.split(",").length : 0; } catch (e) {} }
         return { key, version: remote.ver[key] || null, bytes: utf8Len(str), count };
       });
     }
-    s.markDirtyRead = ids => queuePush(readKeysOf(ids));
-    // 以前の保存先(設定ページ)に残った content property を消す(同期ページを別にしたあと、設定ページを軽くするため)
-    s.cleanOldProps = async () => {
-      if (!opts.settingsPage || opts.settingsPage === syncPage() || !source.deleteProp) return 0;
-      const keys = [SPLIT.keyMeta].concat(Array.from({ length: SPLIT.shards }, (_, i) => SPLIT.keyRead(i)));
-      const res = await Promise.all(keys.map(k => source.deleteProp(opts.settingsPage, k)));
-      const n = res.filter(Boolean).length;
-      slog(`設定ページの古い property を ${n} 個消しました`);
-      return n;
+    s.markDirtyRead = ids => markIds(ids);
+    // 以前の保存先(設定ページ)に残った content property を消す(1つずつ順番に)
+    s.cleanOldProps = () => {
+      if (!opts.settingsPage || opts.settingsPage === syncPage() || !source.deleteProp) return Promise.resolve(0);
+      return runSync("古い property の削除", async () => {
+        let n = 0;
+        for (const k of allKeys().concat([KEY_LAST])) { if (await call("delete", o => source.deleteProp(opts.settingsPage, k, o))) n++; }
+        slog(`設定ページの古い property を ${n} 個消しました`);
+        return n;
+      });
     };
-    s.pushAll = pushAll;
+    s.pushAll = markAll;
+    s.flushPush = flushPush;
 
     // 1つの property に入る大きさに詰める(入りきらないときは、表示されていないページ → 古い記録の順に落とす)
     function packShard(entries, shown) {
@@ -1274,7 +1472,7 @@
     async function flush() {
       saveTimer = null;
       const cur = settingsSig(s.state);
-      if (lastSettings !== null && cur !== lastSettings) { s.state.settingsAt = Date.now(); queuePush([SPLIT.keyMeta]); }
+      if (lastSettings !== null && cur !== lastSettings) { s.state.settingsAt = Date.now(); markMeta(); }
       lastSettings = cur;
       try {
         await saveLocal();
@@ -1307,14 +1505,18 @@
     s.reloadSaved = reloadSaved;
     function listenOtherTabs() {
       if (syncOn()) {
-        // 画面に戻ったとき(前回の確認から30秒以上たっていれば)、最後に書いた PC を確かめる
+        // 離れるときは未送信の分を書き始める。しばらくして戻ったときは、最後に書いた PC を確かめる
         const onVis = () => {
-          if (document.visibilityState === "hidden") { markShown(); return; }
-          if (Date.now() - lastCheck > 30000) s.checkRemote();
+          if (document.visibilityState === "hidden") { flushLocalNow(); markShown(); flushPush(); return; }
+          if (Date.now() - (syncInfo.lastCheckAt || 0) >= SYNC.recheckAfter) check();
           markShown();
         };
         document.addEventListener("visibilitychange", onVis);
-        window.addEventListener("pagehide", markShown);
+        window.addEventListener("pagehide", () => { flushLocalNow(); flushOnLeave(); markShown(); });
+      }
+      if (!syncOn()) {
+        window.addEventListener("pagehide", flushLocalNow);
+        document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushLocalNow(); });
       }
       if (channel || typeof BroadcastChannel !== "function") return;
       try { channel = new BroadcastChannel("cfr-state"); } catch (e) { return; }
@@ -2496,7 +2698,8 @@
       const err = boardEl.querySelector('[data-sum="err"]');
       if (err) err.textContent = store.saveError ? `保存できませんでした: ${store.saveError}` : store.syncError ? store.syncError : "";
       const stamp = boardEl.querySelector('[data-sum="stamp"]');
-      if (stamp && store.syncing) stamp.textContent = "同期中…";
+      if (stamp) stamp.title = store.sync.pending ? `同期ページに未送信: ${store.sync.pending} 個` : "";
+      if (stamp && store.syncing) stamp.textContent = store.sync.job === "書き込み" ? "同期中(書き込み)…" : "同期中…";
       else if (stamp && store.fetchedAt) stamp.textContent = `${store.fetchedAt.getHours()}:${String(store.fetchedAt.getMinutes()).padStart(2, "0")} 更新`;
       rowsOf(store.state).forEach(row => {
         const id = row.cat ? row.cat.id : "__loose__";
@@ -2521,7 +2724,9 @@
 
       let html = "";
 
-      if (!tls.length && !catCount) {
+      if (!tls.length && !catCount && store.sync.initial) {
+        html += `<div class="empty-board"><b>同期ページから設定と既読を読み込んでいます</b>このブラウザで初めて開いたときだけです。同期ページが重いと数十秒かかることがあります。</div>`;
+      } else if (!tls.length && !catCount) {
         html += `<div class="empty-board"><b>タイムラインがまだありません</b>グループ設定マクロでスペースや編集者を選んでタイムラインを追加してください。</div>`;
       } else {
         html += rows.map(renderRow).join("");
@@ -3347,12 +3552,15 @@
         <div class="field">
           <span class="lab">保存先</span>
           <div class="sync-status">このブラウザ(IndexedDB)に保存しています ・ 使用量 <b class="num">${(store.storage.bytes / 1024).toFixed(1)}</b> KB ・ 既読の記録 <b class="num">${store.storage.count.toLocaleString()}</b> 件</div>
-          ${syncPageId ? `<div class="sync-status">同期ページ(ID ${esc(syncPageId)})の content property 17 個で PC の間を合わせています。${store.syncing ? "<b>同期中…</b>" : ""}<br>
+          ${syncPageId ? `<div class="sync-status">同期ページ(ID ${esc(syncPageId)})の content property で PC の間を合わせています。<br>
+            ${store.syncing ? `<b>${esc(store.sync.job || "同期")}中…</b> ・ ` : ""}未送信 <b class="num">${store.sync.pending}</b> 個 ・ 最後に成功 <b>${fmtAt(store.sync.lastOkAt)}</b> ・ 最後に確認 <b>${fmtAt(store.sync.lastCheckAt)}</b><br>
+            同期ページの応答 ${["check", "get", "put", "list"].filter(k => store.sync.times[k] != null).map(k => `${{ check: "確認", get: "読み込み", put: "書き込み", list: "すべて読み込み" }[k]} <b class="num">${(store.sync.times[k] / 1000).toFixed(1)}</b>秒`).join(" ・ ") || "まだ測っていません"}
+            ${Math.max(0, ...Object.values(store.sync.times)) > 5000 ? `<br><span class="save-err">同期ページの応答が遅くなっています。新しい同期ページを作ってマクロの data-sync-page を変えると、速くなる見込みです(README の「同期ページが重くなったら」)。</span>` : ""}<br>
             この PC <b>${esc(store.storage.pc || "")}</b> ・ 最後に書いた PC <b>${store.storage.lastWriter ? esc(store.storage.lastWriter.pc) + (store.storage.lastWriter.pc === store.storage.pc ? "(この PC)" : "") + " " + fmtAt(store.storage.lastWriter.at) : "まだ"}</b><br>
             前回の同期 <b>${fmtAt(store.storage.lastSyncAt)}</b> ・ 合計 <b class="num">${(store.storage.props.reduce((a, p) => a + p.bytes, 0) / 1024).toFixed(1)}</b> KB ・ 一番大きい property <b class="num">${(Math.max(0, ...store.storage.props.map(p => p.bytes)) / 1024).toFixed(1)}</b> KB / 32 KB
             ${store.syncError ? `<br><span class="save-err">${esc(store.syncError)}</span>` : ""}</div>
           <div class="add-row"><button type="button" data-act="sync-now"${store.syncing ? " disabled" : ""}>今すぐ同期する</button>${opts.settingsPage && opts.syncPage && opts.settingsPage !== opts.syncPage ? `<button type="button" data-act="clean-old">設定ページの古い property を消す</button>` : ""}</div>` : `<div class="sync-status">マクロに data-sync-page(同期ページのID)を付けると、PC の間で既読と設定を合わせられます</div>`}
-          <span class="help">既読を付けるたびに、その既読が入る property と「最後に書いた PC」を同期ページへ書きます。開いたとき・画面に戻ったときは「最後に書いた PC」だけを読み、別の PC なら同期ページを読んで取り込みます(表示は待ちません。同時に別の PC で付けた既読は、後から書いた方で上書きされることがあります)。このブラウザと同期ページは同じルールで既読を残します(表示期間(${opts.days}日)を${PROP.keepDays}日以上過ぎて表示されていないページの既読と、${PROP.tombDays}日以上前の「未読に戻した」記録は消し、1つ 32KB の property 16 個に入る分まで)。</span>
+          <span class="help">既読を付けると、数秒ためてから、最近の既読の操作を cfr-last にまとめて同期ページへ書きます(ふつうは通信1回。書けなかった分はこのブラウザに残し、次の機会に書きます)。開いたとき・5分以上たって画面に戻ったときは cfr-last だけを読んで、ほかの PC の既読を取り込みます。同期ページとの通信は裏で1つずつ行い、表示や操作は待ちません。このブラウザと同期ページは同じルールで既読を残します(表示期間(${opts.days}日)を${PROP.keepDays}日以上過ぎて表示されていないページの既読と、${PROP.tombDays}日以上前の「未読に戻した」記録は消し、1つ 32KB の property 16 個に入る分まで)。</span>
         </div>
         <div class="field">
           <span class="lab">書き出し・読み込み</span>
