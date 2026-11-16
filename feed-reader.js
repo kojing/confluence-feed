@@ -658,8 +658,10 @@
               remoteP.catch(() => {});
               // 設定ページ(設定の編集だけ)では、変更がぶつからないように Confluence の内容を待ってから出す
               const settingsOnly = o && o.fetch === false;
-              const [user, snap] = await Promise.all([source.getUser().catch(() => null), settingsOnly ? null : snapGet()]);
+              const [user, rec] = await Promise.all([source.getUser().catch(() => null), settingsOnly ? null : snapGet()]);
               s.user = user;
+              // 控えは同じユーザーのものだけ使う(同じブラウザに別の人がログインしたとき)
+              const snap = rec && rec.value && user && rec.user === user.username ? unpackState(rec.value) : null;
               if (snap) {
                 saved = snap;
                 s.syncing = true;
@@ -1022,10 +1024,7 @@
     // Confluence に保存するときも、最後に読み書きした既読と設定をこのブラウザに控えておく(次に開いたときすぐ表示するため)
     const snapKey = () => `snap|${location.origin}|${opts.profile}|${opts.settingsPage}`;
     async function snapGet() {
-      try {
-        const rec = await stateGet(snapKey());
-        return rec && rec.value ? unpackState(rec.value) : null;
-      } catch (e) { return null; }
+      try { return await stateGet(snapKey()); } catch (e) { return null; }
     }
     function writeSnap() {
       if (!remoteMode()) return;
