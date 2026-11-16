@@ -113,7 +113,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
         <div class="f"><label for="c-spaces">スペース数</label><input id="c-spaces" type="number" min="1" max="40" step="1"></div>
         <div class="f"><label for="c-read">既読の割合(%)</label><input id="c-read" type="number" min="0" max="100" step="5"></div>
         <div class="f"><label for="c-latency">1回の応答時間(ms)</label><input id="c-latency" type="number" min="0" max="5000" step="50"><small>社内サーバーの目安 300〜800</small></div>
-        <div class="f"><label for="c-propdelay">既読の読み込みの遅れ(ms)</label><input id="c-propdelay" type="number" min="0" max="20000" step="500"><small>property の一覧が重いときの再現</small></div>
+        <div class="f"><label for="c-propdelay">同期ページの応答時間(ms)</label><input id="c-propdelay" type="number" min="0" max="60000" step="500"><small>property が溜まって重いページの再現(読み書きすべて)</small></div>
         <div class="f"><label for="c-conc">同時取得数</label><input id="c-conc" type="number" min="1" max="10" step="1"><small>data-concurrency</small></div>
         <div class="actions">
           <button type="submit" class="primary">この条件で作り直す</button>
@@ -297,10 +297,15 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
     if (url.includes("/rest/api/user/current")) return json({ username: "kouji", displayName: "こうじ" });
     if (url.includes("/property")) {
       const pid = ((/\/content\/(\d+)\/property/.exec(url)) || [0, SYNC_PAGE])[1];
-      const db = propsLoad(pid);
       const m = /\/property\/([^?]+)/.exec(url);
       const key = m ? decodeURIComponent(m[1]) : null;
-      if (method === "GET" && !key) { if (cfg.propdelay) await wait(+cfg.propdelay); plog("", `GET 一覧(${Object.keys(db).length} 個)`); return json({ results: Object.keys(db).map(k => ({ key: k, value: db[k].value, version: { number: db[k].version } })) }); }
+      // 同期ページの property への通信はすべて遅らせられる(property が溜まって重いページの再現)
+      const ps = window.__propStats || (window.__propStats = { inflight: 0, maxInflight: 0, reqs: [] });
+      if (pid === SYNC_PAGE) { ps.inflight++; ps.maxInflight = Math.max(ps.maxInflight, ps.inflight); ps.reqs.push(method + " " + (key || "一覧")); }
+      try { if (cfg.propdelay && pid === SYNC_PAGE) await wait(+cfg.propdelay); }
+      finally { if (pid === SYNC_PAGE) ps.inflight--; }
+      const db = propsLoad(pid);
+      if (method === "GET" && !key) { plog("", `GET 一覧(${Object.keys(db).length} 個)`); return json({ results: Object.keys(db).map(k => ({ key: k, value: db[k].value, version: { number: db[k].version } })) }); }
       if (method === "GET") { plog("", `GET ${key}`); return db[key] ? json({ key, value: db[key].value, version: { number: db[key].version } }) : json({ message: "not found" }, 404); }
       if (method === "DELETE") {
         if (!db[key]) { plog("", `DELETE ${key}(ページ ${pid})→ 404`); return json({ message: "not found" }, 404); }
@@ -589,4 +594,4 @@ window.CFR.viewerDoc = function (p) {
     '<div id="header">Confluence(ダミーのヘッダー。小窓では隠れ、「ページ全体」で出ます)</div><div class="wrap"><h1>' + e(p.title) + '</h1><div class="by">最終更新: ' + e(who) + (p.kind === "comment" ? "" : " ・ v" + e(p.version)) + ' ・ ' + e(p.url) + '</div>' + body + '</div>';
 };
 </script>
-<script src="feed-reader.js?v=2.15.0"></script>
+<script src="feed-reader.js?v=2.16.0"></script>
