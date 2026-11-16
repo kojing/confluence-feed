@@ -1,9 +1,10 @@
-<!-- Confluence Feed Reader / グループ設定用マクロ(v2.13.0)
-     既読とグループの設定は設定ページの content property(17個)に保存する(PC 間で共通)。
+<!-- Confluence Feed Reader / グループ設定用マクロ(v2.15.0)
+     既読とグループの設定はこのブラウザに保存し、同期ページの content property(17個)で PC 間を合わせる。
      置き換える値:
        ATTACH_PAGE_ID   … feed-reader.js を添付したページのID
        SETTINGS_PAGE_ID … 設定ページ(このマクロを置くページ)のID。両方のマクロに同じ設定ページのIDを書く
+       SYNC_PAGE_ID     … 同期ページ(空のページ。普段は開かない)のID。両方のマクロに同じIDを書く
      コンテキストパスがある環境(例: /confluence)は src の先頭に付ける。
      async: ページ本体の表示を待たせずに読み込む。JSを差し替えたら v= の値を上げる。 -->
-<div class="cfr-mount" data-cfr="settings" data-settings-page="SETTINGS_PAGE_ID"></div>
-<script async src="/download/attachments/ATTACH_PAGE_ID/feed-reader.js?v=2.13.0"></script>
+<div class="cfr-mount" data-cfr="settings" data-settings-page="SETTINGS_PAGE_ID" data-sync-page="SYNC_PAGE_ID"></div>
+<script async src="/download/attachments/ATTACH_PAGE_ID/feed-reader.js?v=2.15.0"></script>

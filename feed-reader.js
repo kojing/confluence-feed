@@ -77,7 +77,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.13.0";
+  CFR.version = "2.15.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -343,25 +343,31 @@
         const d = await api("/rest/api/user/current");
         return { username: d.username, displayName: d.displayName || d.username };
       },
-      // 設定ページの content property をまとめて読む(一覧に値が含まれない版では1件ずつ読む)
+      // 設定ページの content property をまとめて読む(一覧に値が含まれない版では、足りない分を6件ずつ並べて読む)
       async listProps(pageId) {
         const d = await api(`/rest/api/content/${pageId}/property?limit=100&expand=version`);
-        const out = [];
-        for (const r of (d.results || [])) {
-          let value = r.value, version = r.version ? r.version.number : null;
-          if (value === undefined || version == null) {
+        const rows = (d.results || []).map(r => ({ key: r.key, value: r.value, version: r.version ? r.version.number : null }));
+        const missing = rows.filter(r => r.value === undefined || r.version == null);
+        let next = 0;
+        const worker = async () => {
+          while (next < missing.length) {
+            const r = missing[next++];
             const one = await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(r.key)}`);
-            value = one.value; version = one.version ? one.version.number : 1;
+            r.value = one.value; r.version = one.version ? one.version.number : 1;
           }
-          out.push({ key: r.key, value, version });
-        }
-        return out;
+        };
+        await Promise.all(Array.from({ length: Math.min(6, missing.length) }, worker));
+        return rows;
       },
       async getProp(pageId, key) {
         try {
           const d = await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(key)}`);
           return { value: d.value, version: d.version ? d.version.number : 1 };
         } catch (e) { if (e.status === 404) return null; throw e; }
+      },
+      async deleteProp(pageId, key) {
+        try { await api(`/rest/api/content/${pageId}/property/${encodeURIComponent(key)}`, { method: "DELETE" }); return true; }
+        catch (e) { if (e.status === 404) return false; throw e; }
       },
       // version が null なら新しく作る。版がずれていると 409
       async putProp(pageId, key, value, version) {
@@ -648,18 +654,39 @@
         initPromise = (async () => {
           try {
             s.user = await source.getUser().catch(() => null);
-            const saved = await loadSaved();
+            await loadSyncInfo();
+            let saved = await loadLocal().catch(() => null);
+            let pulled = false;
+            if (!saved && syncOn()) {
+              // このブラウザに記録がないとき(初めて開く PC・控えを消したとき)だけ、同期ページを読み終えてから表示する
+              s.syncing = true;
+              try {
+                const { st, empty } = await pull();
+                saved = st; pulled = true;
+                syncInfo.lastSyncAt = Date.now();
+                syncInfo.seenAt = (lastSeen && lastSeen.at) || 0;
+                if (empty) pushAll();   // 同期ページが空(以前の保存先から引き継いだ・使い始め): このブラウザの内容を書いておく
+              } catch (e) {
+                s.syncError = "同期ページを読めませんでした: " + (e.message || e);
+              }
+              s.syncing = false;
+            }
             // 保存がなければ空の設定から始める(検証ページでは CFR_INITIAL_STATE で初期値を渡せる)
+            const first = !saved;
             s.state = saved || normalizeState(window.CFR_INITIAL_STATE || null);
             lastSettings = settingsSig(s.state);
-            try {
-              if (remoteMode()) {
-                const b = buildProps(s.state);
-                s.storage.props = b.props.map(p => ({ key: p.key, version: remote.ver[p.key] || null, bytes: utf8Len(remote.sent[p.key] || ""), count: p.count }));
-                s.storage.bytes = s.storage.props.reduce((a, p) => a + p.bytes, 0);
-                s.storage.count = Object.keys(b.kept).length;
-              } else { const pk = packState(s.state); s.storage.bytes = pk.bytes; s.storage.count = pk.count; }
-            } catch (e) {}
+            try { const pk = packState(s.state); s.storage.bytes = pk.bytes; s.storage.count = pk.count; } catch (e) {}
+            updateRemoteInfo();
+            if (first || pulled) scheduleSave();   // 同期ページから読んだ内容・使い始めの内容をこのブラウザに保存
+            // 最後に既読を書いたのが別の PC なら、表示は待たずに裏で同期する
+            // (設定ページは開くたびに。このブラウザでまだ一度も同期していなければ必ず)
+            // 設定ページだけのとき(タイムライン表示がない)は開くたびに同期する
+            const settingsOnly = !wantFetch;
+            if (syncOn() && !first && !pulled) {
+              if (settingsOnly || !syncInfo.lastSyncAt) s.syncNow();
+              else s.checkRemote();   // 表示は待たない
+            }
+            markShown();
             listenOtherTabs();
             // 前回の控えがあれば先に出す(遅いときは待たずに進む)
             await Promise.race([loadCache(), new Promise(r => setTimeout(r, 1500))]);
@@ -905,7 +932,7 @@
     s.markRead = (pages) => {
       const before = {};
       pages.forEach(p => { before[p.id] = s.state.read[p.id] || null; s.state.read[p.id] = { v: p.version, t: Date.now() }; });
-      scheduleSave(); emit("read", pages.map(p => p.id));
+      scheduleSave(); s.markDirtyRead(pages.map(p => p.id)); emit("read", pages.map(p => p.id));
       return before;
     };
 
@@ -913,13 +940,13 @@
       const before = {};
       // 消さずに「未読に戻した」記録(v:0)を残す。別のタブの保存と合わせたときに既読が復活しないように
       pages.forEach(p => { before[p.id] = s.state.read[p.id] || null; s.state.read[p.id] = { v: 0, t: Date.now() }; });
-      scheduleSave(); emit("read", pages.map(p => p.id));
+      scheduleSave(); s.markDirtyRead(pages.map(p => p.id)); emit("read", pages.map(p => p.id));
       return before;
     };
 
     s.restoreRead = (snapshot) => {
       Object.keys(snapshot).forEach(id => { s.state.read[id] = snapshot[id] ? Object.assign({}, snapshot[id], { t: Date.now() }) : { v: 0, t: Date.now() }; });
-      scheduleSave(); emit("read", Object.keys(snapshot));
+      scheduleSave(); s.markDirtyRead(Object.keys(snapshot)); emit("read", Object.keys(snapshot));
     };
 
     s.setTimelines = (list, refetchIds) => {
@@ -976,29 +1003,207 @@
     const tabId = Math.random().toString(36).slice(2);
     let channel = null;
 
-    // ---- 保存先: 設定ページの content property(17個に分ける) か このブラウザ(IndexedDB) ----
-    const remoteMode = () => !!(opts.settingsPage && source.listProps && source.putProp);
-    s.storage = { where: null, bytes: 0, count: 0, props: [], dropped: 0, log: [] };
-    const remote = { ver: {}, sent: {} };   // property ごとの版と、最後に読み書きした内容
+    // ==== 保存 ====
+    // 既読と設定の本体は、このブラウザ(IndexedDB)に持つ(残すルールは同期ページと同じ)。
+    // 同期ページ(content property 17 個)は PC の間で合わせるためだけに使う:
+    //   ・既読を付けるたびに、そのページの入る property と「最後に書いた PC」(cfr-last)を同期ページに書く(競合は考えず上書き)
+    //   ・開いたとき・戻ったときに cfr-last(数十バイト)だけを読み、最後に書いたのが別の PC なら同期ページ全体を読んで取り込む
+    const syncPage = () => opts.syncPage || opts.settingsPage;   // 同期ページ(data-sync-page。なければ以前の設定ページ)
+    const syncOn = () => !!(syncPage() && source.listProps && source.putProp);
+    s.storage = { where: "browser", bytes: 0, count: 0, props: [], dropped: 0, log: [], lastSyncAt: 0, lastShownAt: 0, loadMs: null };
+    s.syncing = false;
+    s.syncError = null;
+    const remote = { ver: {}, sent: {} };   // 同期ページの property ごとの版と、最後に読み書きした内容
     const slog = (msg) => { s.storage.log.unshift(`${new Date().toTimeString().slice(0, 8)} ${msg}`); s.storage.log.length = Math.min(s.storage.log.length, 30); };
 
-    async function loadSaved() {
-      if (!remoteMode()) { s.storage.where = "browser"; return recordState(await stateGet(stateKey())); }
-      s.storage.where = "confluence";
-      const props = await source.listProps(opts.settingsPage);
+    // 前回の同期・取り込んだ cfr-last の時刻・property の版(このブラウザに記録)
+    const syncKey = () => `sync|${stateKey()}`;
+    const syncInfo = { lastShownAt: 0, lastSyncAt: 0, seenAt: 0, page: null };
+    const KEY_LAST = "cfr-last";   // 最後に既読・設定を書いた PC と時刻 { pc, at }
+    // この PC(ブラウザ)の名札。一度作ったらこのブラウザに残す
+    const myPc = (() => {
+      if (window.CFR_PC_ID) return String(window.CFR_PC_ID);   // 負荷検証で別の PC をまねるとき
+      const k = "cfr-pc:" + location.origin;
+      try { let v = localStorage.getItem(k); if (!v) { v = Math.random().toString(36).slice(2, 10); localStorage.setItem(k, v); } return v; }
+      catch (e) { return "tab-" + Math.random().toString(36).slice(2, 10); }
+    })();
+    s.storage.pc = myPc;
+    async function loadSyncInfo() {
+      let rec = null;
+      try { rec = await stateGet(syncKey()); } catch (e) { rec = null; }
+      if (rec && rec.page === syncPage()) {
+        syncInfo.lastShownAt = rec.lastShownAt || 0;
+        syncInfo.lastSyncAt = rec.lastSyncAt || 0;
+        syncInfo.seenAt = rec.seenAt || 0;
+        remote.ver = Object.assign({}, rec.ver || {});
+      }
+      syncInfo.page = syncPage();
+      s.storage.lastShownAt = syncInfo.lastShownAt;
+      s.storage.lastSyncAt = syncInfo.lastSyncAt;
+    }
+    function saveSyncInfo() {
+      s.storage.lastShownAt = syncInfo.lastShownAt;
+      s.storage.lastSyncAt = syncInfo.lastSyncAt;
+      const rec = { lastShownAt: syncInfo.lastShownAt, lastSyncAt: syncInfo.lastSyncAt, seenAt: syncInfo.seenAt, page: syncInfo.page, ver: Object.assign({}, remote.ver) };
+      stateUpdate(syncKey(), () => rec).catch(() => {});
+    }
+    const markShown = () => { syncInfo.lastShownAt = Date.now(); saveSyncInfo(); };
+    // 最後に書いた PC を確かめる: 別の PC が、前回取り込んだあとに書いていれば同期ページ全体を読む
+    let lastCheck = 0;
+    s.checkRemote = async () => {
+      if (!syncOn() || !source.getProp || s.syncing) return;
+      lastCheck = Date.now();
+      try {
+        const r = await source.getProp(syncPage(), KEY_LAST);
+        if (r) remote.ver[KEY_LAST] = r.version;
+        const last = r && r.value;
+        s.storage.lastWriter = last || null;
+        if (last && last.pc !== myPc && (last.at || 0) > (syncInfo.seenAt || 0)) {
+          slog(`別の PC(${last.pc})が ${new Date(last.at).toTimeString().slice(0, 5)} に書いていたので同期します`);
+          await s.syncNow();
+        } else emit("saved");
+      } catch (e) {
+        slog("最後に書いた PC を確かめられませんでした: " + (e.message || e));
+      }
+    };
+
+    async function loadLocal() { return recordState(await stateGet(stateKey())); }
+
+    // ---- 同期ページを読む ----
+    let lastSeen = null;   // 同期ページを読んだときの cfr-last
+    async function pullFrom(page, own) {
+      const props = await source.listProps(page);
       let meta = null, read = {}, found = false;
       props.forEach(p => {
+        if (own && p.key === KEY_LAST) { remote.ver[p.key] = p.version; lastSeen = p.value; s.storage.lastWriter = p.value || null; return; }
         if (p.key !== SPLIT.keyMeta && p.key.indexOf("cfr-read-") !== 0) return;
         found = true;
-        remote.ver[p.key] = p.version;
-        remote.sent[p.key] = JSON.stringify(p.value);
+        if (own) { remote.ver[p.key] = p.version; remote.sent[p.key] = JSON.stringify(p.value); }
         if (p.key === SPLIT.keyMeta) meta = p.value;
         else Object.assign(read, unpackRead(p.value && p.value.r));
       });
-      slog(`読み込み: ${props.length} 個の property`);
       if (!found) return null;
       return normalizeState(Object.assign({}, meta && meta.s, { read }));
     }
+    // 同期ページが空なら、以前の保存先(設定ページの content property)から引き継ぐ
+    async function pull() {
+      const t0 = Date.now();
+      let st = await pullFrom(syncPage(), true);
+      const empty = !st;
+      let from = "同期ページ";
+      if (!st && opts.settingsPage && opts.settingsPage !== syncPage()) {
+        st = await pullFrom(opts.settingsPage, false);
+        if (st) from = "以前の保存先(設定ページ)";
+      }
+      s.storage.loadMs = Date.now() - t0;
+      slog(st ? `${from}から読み込み(${(s.storage.loadMs / 1000).toFixed(1)}秒・既読 ${Object.keys(st.read).length.toLocaleString()} 件)` : "同期ページは空でした");
+      return { st, empty };
+    }
+    // 同期: 同期ページを読んでこのブラウザに取り込む。同期ページが空なら、このブラウザの内容をすべて書く
+    let syncPromise = null;
+    s.syncNow = () => {
+      if (!syncOn()) return Promise.resolve();
+      if (syncPromise) return syncPromise;
+      s.syncing = true; emit("saved");
+      syncPromise = (async () => {
+        try {
+          const { st, empty } = await pull();
+          if (st) applySaved(st, true);
+          syncInfo.lastSyncAt = Date.now();
+          syncInfo.seenAt = Math.max(syncInfo.seenAt || 0, (lastSeen && lastSeen.at) || 0);
+          s.syncError = null;
+          if (empty) pushAll();
+        } catch (e) {
+          s.syncError = "同期ページを読めませんでした: " + (e.message || e);
+          slog(s.syncError);
+        } finally {
+          s.syncing = false; syncPromise = null;
+          saveSyncInfo();
+          emit("saved");
+        }
+      })();
+      return syncPromise;
+    };
+
+    // ---- 同期ページに書く(既読を付けるたび。競合は考えず、版がずれていたら今の版を読んで上書きする) ----
+    const dirty = new Set();
+    let pushTimer = null, pushing = false;
+    const readKeysOf = ids => Array.from(new Set(ids.map(id => SPLIT.keyRead(shardOf(id)))));
+    function queuePush(keys) {
+      if (!syncOn() || !keys.length) return;
+      keys.forEach(k => dirty.add(k));
+      clearTimeout(pushTimer);
+      pushTimer = setTimeout(pushNow, 300);   // まとめて既読にしたときは1回にまとめる
+    }
+    function pushAll() { queuePush([SPLIT.keyMeta].concat(Array.from({ length: SPLIT.shards }, (_, i) => SPLIT.keyRead(i)))); }
+    function propValue(key, shown) {
+      if (key === SPLIT.keyMeta) return { f: 3, s: settingsOf(s.state) };
+      const i = parseInt(key.slice("cfr-read-".length), 16);
+      const read = reduceRead(s.state.read), entries = [];   // このブラウザと同じルールで詰める
+      Object.keys(read).forEach(id => { if (shardOf(id) === i) entries.push([id, read[id]]); });
+      return packShard(entries, shown).value;
+    }
+    async function putOverwrite(key, value) {
+      const page = syncPage();
+      try {
+        remote.ver[key] = await source.putProp(page, key, value, remote.ver[key] == null ? null : remote.ver[key]);
+      } catch (e) {
+        if (![400, 404, 409].includes(e.status)) throw e;
+        const cur = await source.getProp(page, key);   // 版がずれていた・既にあった・消えていた
+        remote.ver[key] = await source.putProp(page, key, value, cur ? cur.version : null);
+      }
+    }
+    async function pushNow() {
+      pushTimer = null;
+      if (pushing) { pushTimer = setTimeout(pushNow, 300); return; }
+      const keys = Array.from(dirty);
+      dirty.clear();
+      if (!keys.length) return;
+      pushing = true;
+      try {
+        const shown = shownIds();
+        let wrote = 0;
+        const at = Date.now();
+        await Promise.all(keys.map(async key => {
+          const value = propValue(key, shown), str = JSON.stringify(value);
+          if (remote.sent[key] === str) return;
+          await putOverwrite(key, value);
+          remote.sent[key] = str; wrote++;
+          slog(`書き込み: ${key}(v${remote.ver[key]}・${(utf8Len(str) / 1024).toFixed(1)}KB)`);
+        }).concat([putOverwrite(KEY_LAST, { pc: myPc, at }).then(() => { s.storage.lastWriter = { pc: myPc, at }; })]));
+        // 自分の書き込みは取り込み済みとして扱う
+        syncInfo.seenAt = Math.max(syncInfo.seenAt || 0, at);
+        s.syncError = null;
+      } catch (e) {
+        keys.forEach(k => dirty.add(k));   // 次に書くときにまとめて書き直す
+        s.syncError = "同期ページに書き込めませんでした: " + (e.message || e);
+        slog(s.syncError);
+      } finally {
+        pushing = false;
+        updateRemoteInfo();
+        saveSyncInfo();
+        emit("saved");
+      }
+    }
+    function updateRemoteInfo() {
+      s.storage.props = [SPLIT.keyMeta].concat(Array.from({ length: SPLIT.shards }, (_, i) => SPLIT.keyRead(i))).map(key => {
+        const str = remote.sent[key] || "";
+        let count = 0;
+        if (key !== SPLIT.keyMeta && str) { try { const r = JSON.parse(str).r || ""; count = r ? r.split(",").length : 0; } catch (e) {} }
+        return { key, version: remote.ver[key] || null, bytes: utf8Len(str), count };
+      });
+    }
+    s.markDirtyRead = ids => queuePush(readKeysOf(ids));
+    // 以前の保存先(設定ページ)に残った content property を消す(同期ページを別にしたあと、設定ページを軽くするため)
+    s.cleanOldProps = async () => {
+      if (!opts.settingsPage || opts.settingsPage === syncPage() || !source.deleteProp) return 0;
+      const keys = [SPLIT.keyMeta].concat(Array.from({ length: SPLIT.shards }, (_, i) => SPLIT.keyRead(i)));
+      const res = await Promise.all(keys.map(k => source.deleteProp(opts.settingsPage, k)));
+      const n = res.filter(Boolean).length;
+      slog(`設定ページの古い property を ${n} 個消しました`);
+      return n;
+    };
+    s.pushAll = pushAll;
 
     // 1つの property に入る大きさに詰める(入りきらないときは、表示されていないページ → 古い記録の順に落とす)
     function packShard(entries, shown) {
@@ -1013,75 +1218,12 @@
       }
       return { value: { r: parts.join(",") }, kept, dropped };
     }
-    function buildProps(st) {
-      const shown = shownIds();
-      const read = reduceRead(st.read);
-      const buckets = Array.from({ length: SPLIT.shards }, () => []);
-      Object.keys(read).forEach(id => buckets[shardOf(id)].push([id, read[id]]));
-      const out = [{ key: SPLIT.keyMeta, value: { f: 3, s: settingsOf(st) }, count: 0 }];
-      const kept = {};
-      let dropped = 0;
-      buckets.forEach((b, i) => {
-        const pk = packShard(b, shown);
-        Object.assign(kept, pk.kept); dropped += pk.dropped;
-        out.push({ key: SPLIT.keyRead(i), value: pk.value, count: Object.keys(pk.kept).length });
-      });
-      return { props: out, kept, dropped };
-    }
-    // 別のタブ・PC が書いた property を取り込む
-    function mergeRemoteProp(key, value) {
-      if (key === SPLIT.keyMeta) {
-        if (value && value.s && (value.s.settingsAt || 0) > (s.state.settingsAt || 0)) {
-          s.state = normalizeState(Object.assign({}, value.s, { read: s.state.read }));
-          lastSettings = settingsSig(s.state);
-          emit("state");
-        }
-      } else {
-        s.state.read = mergeRead(unpackRead(value && value.r), s.state.read);
-      }
-    }
-    async function saveRemote() {
-      for (let round = 0; round < 4; round++) {
-        const packAt = Date.now();
-        const built = buildProps(s.state);
-        const writes = built.props.filter(p => remote.sent[p.key] !== JSON.stringify(p.value));
-        const conflicts = [];
-        await Promise.all(writes.map(async p => {
-          const isNew = remote.ver[p.key] == null;
-          try {
-            remote.ver[p.key] = await source.putProp(opts.settingsPage, p.key, p.value, remote.ver[p.key]);
-            remote.sent[p.key] = JSON.stringify(p.value);
-            slog(`${isNew ? "作成" : "更新"}: ${p.key}(v${remote.ver[p.key]}・${(utf8Len(remote.sent[p.key]) / 1024).toFixed(1)}KB)`);
-          } catch (e) {
-            // 409: 別のタブ・PC が先に書いていた。作ろうとして既にあった(400)場合も同じく読み直す
-            if (e.status === 409 || (isNew && e.status === 400)) { conflicts.push(p.key); slog(`ぶつかり: ${p.key}(読み直して合わせます)`); return; }
-            throw e;
-          }
-        }));
-        // 保存で落とした記録はこちらからも消す(保存の途中に付けた既読は残す)
-        const cur = s.state.read, next = {};
-        Object.keys(cur).forEach(id => { if (built.kept[id] || (cur[id].t || 0) >= packAt) next[id] = cur[id]; });
-        s.state.read = next;
-        s.storage.props = built.props.map(p => ({ key: p.key, version: remote.ver[p.key] || null, bytes: utf8Len(JSON.stringify(p.value)), count: p.count }));
-        s.storage.bytes = s.storage.props.reduce((a, p) => a + p.bytes, 0);
-        s.storage.count = Object.keys(built.kept).length;
-        s.storage.dropped = built.dropped;
-        if (!conflicts.length) return;
-        for (const key of conflicts) {
-          const r = await source.getProp(opts.settingsPage, key);
-          remote.ver[key] = r ? r.version : null;
-          remote.sent[key] = r ? JSON.stringify(r.value) : undefined;
-          if (r) mergeRemoteProp(key, r.value);
-        }
-      }
-      throw new Error("別の画面と保存がぶつかり続けています。少し待ってから再読み込みしてください");
-    }
     function shownIds() {
       const set = new Set();
       Object.keys(s.cache).forEach(id => (s.cache[id] || []).forEach(p => set.add(p.id)));
       return set;
     }
-    // 減らす: 意味のなくなった既読の記録を落とす
+    // 減らす: 意味のなくなった既読の記録を落とす(このブラウザと同期ページで同じルール)
     function reduceRead(read) {
       const now = Date.now(), day = 86400000, shown = shownIds();
       const out = {};
@@ -1094,9 +1236,19 @@
       });
       return out;
     }
-    // 小さくする: 既読を短い形に詰めた保存形式にする
+    // このブラウザに保存する形。同期ページと同じルールで残す(減らす+16 に振り分けて1つ 30KB 相当まで)
+    function keepLikeProps(read) {
+      const shown = shownIds(), reduced = reduceRead(read);
+      const buckets = Array.from({ length: SPLIT.shards }, () => []);
+      Object.keys(reduced).forEach(id => buckets[shardOf(id)].push([id, reduced[id]]));
+      const kept = {};
+      let dropped = 0;
+      buckets.forEach(b => { const pk = packShard(b, shown); Object.assign(kept, pk.kept); dropped += pk.dropped; });
+      s.storage.dropped = dropped;
+      return kept;
+    }
     function packState(st) {
-      const read = reduceRead(st.read);
+      const read = keepLikeProps(st.read);
       const value = { f: 2, s: settingsOf(st), r: packRead(read) };
       return { value, read, bytes: utf8Len(JSON.stringify(value)), count: Object.keys(read).length };
     }
@@ -1116,16 +1268,16 @@
       s.storage.bytes = pk.bytes; s.storage.count = pk.count;
     }
 
-    // グループの設定(変更時刻を除く)。変わったら変更時刻を記録し、別のタブ・PC と合わせるときにどちらが新しいかを決める
+    // グループの設定(変更時刻を除く)。変わったら変更時刻を記録し、同期ページにも書く
     const settingsSig = st => JSON.stringify(settingsOf(Object.assign({}, st, { settingsAt: 0 })));
     let lastSettings = null;
     async function flush() {
       saveTimer = null;
       const cur = settingsSig(s.state);
-      if (lastSettings !== null && cur !== lastSettings) s.state.settingsAt = Date.now();
+      if (lastSettings !== null && cur !== lastSettings) { s.state.settingsAt = Date.now(); queuePush([SPLIT.keyMeta]); }
       lastSettings = cur;
       try {
-        if (remoteMode()) await saveRemote(); else await saveLocal();
+        await saveLocal();
         s.saveError = null;
         if (channel) channel.postMessage({ key: stateKey(), from: tabId });
       } catch (e) {
@@ -1134,29 +1286,35 @@
       emit("saved");
     }
 
-    // 別のタブ(設定ページ・別の表示ページ)で保存されたら読み直す
+    // 別のタブで保存されたら、このブラウザの保存を読み直す
     async function reloadSaved() {
-      const saved = await loadSaved().catch(() => null);
+      const saved = await loadLocal().catch(() => null);
       if (!saved) return;
+      applySaved(saved, false);
+    }
+    // 取り込む: 既読は操作の新しい方、グループの設定は後から変更した方。save なら合わせた結果をこのブラウザに保存する
+    function applySaved(saved, save) {
       const next = mergeStates(s.state, saved);
       const before = {};
       s.state.timelines.forEach(t => { before[t.id] = sigOf(t, opts.days); });
       s.state = next;
       lastSettings = settingsSig(next);
       emit("state");
-      // 条件が変わった・増えたグループだけ取り直す
-      s.state.timelines.forEach(t => { if (before[t.id] !== sigOf(t, opts.days)) enqueue(t, false, true); });
-      // こちらにしかない既読があれば送る(変わった property だけ書くので、差がなければ通信しない)
-      if (remoteMode()) scheduleSave();
+      // 条件が変わった・増えたグループだけ取り直す(取得を始める前なら、あとの全体の取得に任せる)
+      if (fetchStarted) s.state.timelines.forEach(t => { if (before[t.id] !== sigOf(t, opts.days)) enqueue(t, false, true); });
+      if (save) scheduleSave();
     }
     s.reloadSaved = reloadSaved;
-    let lastReload = Date.now();
     function listenOtherTabs() {
-      if (remoteMode()) {
-        // ほかの PC の変更は、画面に戻ったとき(前回から30秒以上たっていれば)に読み直す
-        const onBack = () => { if (document.visibilityState !== "hidden" && Date.now() - lastReload > 30000) { lastReload = Date.now(); reloadSaved(); } };
-        document.addEventListener("visibilitychange", onBack);
-        window.addEventListener("focus", onBack);
+      if (syncOn()) {
+        // 画面に戻ったとき(前回の確認から30秒以上たっていれば)、最後に書いた PC を確かめる
+        const onVis = () => {
+          if (document.visibilityState === "hidden") { markShown(); return; }
+          if (Date.now() - lastCheck > 30000) s.checkRemote();
+          markShown();
+        };
+        document.addEventListener("visibilitychange", onVis);
+        window.addEventListener("pagehide", markShown);
       }
       if (channel || typeof BroadcastChannel !== "function") return;
       try { channel = new BroadcastChannel("cfr-state"); } catch (e) { return; }
@@ -1164,7 +1322,6 @@
         const m = ev.data || {};
         if (m.key !== stateKey() || m.from === tabId) return;
         if (m.type === "full") { if (fetchStarted) s.fetchAll(true); return; }
-        lastReload = Date.now();
         reloadSaved();
       };
     }
@@ -1181,7 +1338,7 @@
       const before = {};
       s.state.timelines.forEach(t => { before[t.id] = sigOf(t, opts.days); });
       s.state = next;
-      scheduleSave(); emit("state");
+      scheduleSave(); s.pushAll(); emit("state");
       s.state.timelines.forEach(t => { if (before[t.id] !== sigOf(t, opts.days)) enqueue(t, false, true); });
       return { timelines: next.timelines.length, read: Object.keys(next.read).length };
     };
@@ -1644,6 +1801,8 @@
       profile: el.getAttribute("data-profile") || el.getAttribute("data-settings-page") || "default",
       // 既読と設定を保存する設定ページのID(数字)。省略・数字以外ならこのブラウザに保存する
       settingsPage: /^\d+$/.test((el.getAttribute("data-settings-page") || "").trim()) ? el.getAttribute("data-settings-page").trim() : null,
+      // PC の間で既読と設定を合わせる同期ページのID(数字)。省略時は設定ページを同期に使う(以前の版と同じ)
+      syncPage: /^\d+$/.test((el.getAttribute("data-sync-page") || "").trim()) ? el.getAttribute("data-sync-page").trim() : null,
       days: num(el.getAttribute("data-days"), DEFAULTS.days),
       limit: Math.max(1, num(el.getAttribute("data-limit"), DEFAULTS.limit)),
       max: Math.max(1, num(el.getAttribute("data-max"), DEFAULTS.max)),
@@ -2335,9 +2494,10 @@
         he.title = on ? "既読のグループも表示する" : "既読のグループ(未読が0件の列)を隠す";
       }
       const err = boardEl.querySelector('[data-sum="err"]');
-      if (err) err.textContent = store.saveError ? `保存できませんでした: ${store.saveError}` : "";
+      if (err) err.textContent = store.saveError ? `保存できませんでした: ${store.saveError}` : store.syncError ? store.syncError : "";
       const stamp = boardEl.querySelector('[data-sum="stamp"]');
-      if (stamp && store.fetchedAt) stamp.textContent = `${store.fetchedAt.getHours()}:${String(store.fetchedAt.getMinutes()).padStart(2, "0")} 更新`;
+      if (stamp && store.syncing) stamp.textContent = "同期中…";
+      else if (stamp && store.fetchedAt) stamp.textContent = `${store.fetchedAt.getHours()}:${String(store.fetchedAt.getMinutes()).padStart(2, "0")} 更新`;
       rowsOf(store.state).forEach(row => {
         const id = row.cat ? row.cat.id : "__loose__";
         const el = boardEl.querySelector(`[data-sum="${cssId(id)}"]`);
@@ -2378,7 +2538,7 @@
       // 描き直しで押したボタンが消えても、フォーカスをマクロの中に残す(ページ本体に落ちると Confluence のショートカットが動く)
       if (hadFocus && !shadow.activeElement) rowsEl.focus({ preventScroll: true });
       updateSummaries();
-      if (!stamp) boardEl.querySelector('[data-sum="stamp"]').textContent = "";
+      if (!stamp && !store.syncing) boardEl.querySelector('[data-sum="stamp"]').textContent = "";
       if (sc && sc.scrollTop !== pageTop) sc.scrollTop = pageTop;
 
       boardEl.querySelectorAll(".col-body").forEach(b => { if (colScroll[b.dataset.tl]) b.scrollTop = colScroll[b.dataset.tl]; });
@@ -3106,6 +3266,8 @@
     }
 
     function renderDisplay() {
+      const syncPageId = opts.syncPage || opts.settingsPage;
+      const fmtAt = t => { if (!t) return "まだ"; const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
       const cur = store.state.display.height;
       const curW = store.state.display.width;
       return `
@@ -3184,10 +3346,13 @@
         </div>
         <div class="field">
           <span class="lab">保存先</span>
-          <div class="sync-status">${store.storage.where === "confluence"
-            ? `設定ページ(ID ${esc(opts.settingsPage)})の content property 17 個に保存しています(グループの設定 1 個・既読 16 個)。どの PC からでも同じ既読と設定になります。<br>合計 <b class="num">${(store.storage.bytes / 1024).toFixed(1)}</b> KB ・ 既読の記録 <b class="num">${store.storage.count.toLocaleString()}</b> 件 ・ 一番大きい property <b class="num">${(Math.max(0, ...store.storage.props.map(p => p.bytes)) / 1024).toFixed(1)}</b> KB / 32 KB${store.storage.dropped ? ` ・ 入りきらない古い既読 ${store.storage.dropped.toLocaleString()} 件を消しました` : ""}`
-            : `このブラウザに保存しています ・ 使用量 <b class="num">${(store.storage.bytes / 1024).toFixed(1)}</b> KB ・ 既読の記録 <b class="num">${store.storage.count.toLocaleString()}</b> 件。マクロに data-settings-page(設定ページのID)を付けると、Confluence に保存して PC 間で同じになります`}</div>
-          <span class="help">既読は短い形に詰めて保存します。表示期間(${opts.days}日)を${PROP.keepDays}日以上過ぎて、いまタイムラインに出ていないページの既読と、${PROP.tombDays}日以上前の「未読に戻した」記録は、保存のときに自動で消します。</span>
+          <div class="sync-status">このブラウザ(IndexedDB)に保存しています ・ 使用量 <b class="num">${(store.storage.bytes / 1024).toFixed(1)}</b> KB ・ 既読の記録 <b class="num">${store.storage.count.toLocaleString()}</b> 件</div>
+          ${syncPageId ? `<div class="sync-status">同期ページ(ID ${esc(syncPageId)})の content property 17 個で PC の間を合わせています。${store.syncing ? "<b>同期中…</b>" : ""}<br>
+            この PC <b>${esc(store.storage.pc || "")}</b> ・ 最後に書いた PC <b>${store.storage.lastWriter ? esc(store.storage.lastWriter.pc) + (store.storage.lastWriter.pc === store.storage.pc ? "(この PC)" : "") + " " + fmtAt(store.storage.lastWriter.at) : "まだ"}</b><br>
+            前回の同期 <b>${fmtAt(store.storage.lastSyncAt)}</b> ・ 合計 <b class="num">${(store.storage.props.reduce((a, p) => a + p.bytes, 0) / 1024).toFixed(1)}</b> KB ・ 一番大きい property <b class="num">${(Math.max(0, ...store.storage.props.map(p => p.bytes)) / 1024).toFixed(1)}</b> KB / 32 KB
+            ${store.syncError ? `<br><span class="save-err">${esc(store.syncError)}</span>` : ""}</div>
+          <div class="add-row"><button type="button" data-act="sync-now"${store.syncing ? " disabled" : ""}>今すぐ同期する</button>${opts.settingsPage && opts.syncPage && opts.settingsPage !== opts.syncPage ? `<button type="button" data-act="clean-old">設定ページの古い property を消す</button>` : ""}</div>` : `<div class="sync-status">マクロに data-sync-page(同期ページのID)を付けると、PC の間で既読と設定を合わせられます</div>`}
+          <span class="help">既読を付けるたびに、その既読が入る property と「最後に書いた PC」を同期ページへ書きます。開いたとき・画面に戻ったときは「最後に書いた PC」だけを読み、別の PC なら同期ページを読んで取り込みます(表示は待ちません。同時に別の PC で付けた既読は、後から書いた方で上書きされることがあります)。このブラウザと同期ページは同じルールで既読を残します(表示期間(${opts.days}日)を${PROP.keepDays}日以上過ぎて表示されていないページの既読と、${PROP.tombDays}日以上前の「未読に戻した」記録は消し、1つ 32KB の property 16 個に入る分まで)。</span>
         </div>
         <div class="field">
           <span class="lab">書き出し・読み込み</span>
@@ -3279,6 +3444,12 @@
         if (!ta.value.trim()) { toast("書き出した内容を貼り付けてください"); return; }
         try { const r = store.importState(ta.value); ta.value = ""; selectedId = null; draft = null; dirty = false; render(); toast(`読み込みました(グループ ${r.timelines} 件・既読 ${r.read} 件)`); }
         catch (e) { toast(e.message); }
+        return;
+      }
+      if (act === "sync-now") { store.syncNow().then(() => toast(store.syncError ? "同期できませんでした" : "同期しました")); render(); return; }
+      if (act === "clean-old") {
+        btn.disabled = true;
+        store.cleanOldProps().then(n => toast(n ? `設定ページの古い property を ${n} 個消しました` : "消す property はありませんでした"), e => { toast("消せませんでした: " + (e.message || e)); btn.disabled = false; });
         return;
       }
       if (act === "full-refetch") {
