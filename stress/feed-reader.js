@@ -11,7 +11,7 @@
  * ■ 保存先
  *   既読と設定はこのブラウザ(IndexedDB)に保存し、data-sync-page(同期ページのID)の content property で PC 間を合わせる。
  *   同期ページへの通信は遅い(1回数十秒)前提で、表示を待たせず、1つずつ・まとめて・裏で行う。
- *     cfr-meta       … グループの設定 { f:3, s:{ categories, timelines, editorHistory, display, settingsAt } }
+ *     cfr-meta       … グループの設定 { f:3, s:{ categories, timelines, editorHistory, display, settingsAt, structAt, viewAt } }
  *     cfr-read-0〜f  … 既読をページIDで 16 に振り分けたもの { r:"<既読を詰めた文字列>" }
  *     cfr-last       … 最後に書いた PC と最近の既読の操作 { pc, at, v:{各 property の版}, j:"<既読を詰めた文字列>", js:j が含む操作の始まり }
  *     既読 1件 = "ページID(36進).版(36進).操作時刻(2020年からの秒,36進)" をカンマ区切り(1件 15 文字前後)。
@@ -79,7 +79,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.16.0";
+  CFR.version = "2.16.1";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -208,6 +208,9 @@
       read: (s.read && typeof s.read === "object") ? s.read : {},
       editorHistory: (Array.isArray(s.editorHistory) ? s.editorHistory : []).filter(e => e && e.username),
       settingsAt: typeof s.settingsAt === "number" ? s.settingsAt : 0,
+      // グループの構成(カテゴリ・グループの条件)と、見え方(表示設定・列の表示・カテゴリの開閉)を別々の時刻で合わせる
+      structAt: typeof s.structAt === "number" ? s.structAt : (typeof s.settingsAt === "number" ? s.settingsAt : 0),
+      viewAt: typeof s.viewAt === "number" ? s.viewAt : (typeof s.settingsAt === "number" ? s.settingsAt : 0),
       display: {
         height: (s.display && typeof s.display.height === "number") ? clampH(s.display.height) : null,
         width: (s.display && typeof s.display.width === "number") ? clampW(s.display.width) : null,
@@ -608,7 +611,21 @@
     maxChars: 30000                                    // 1つ 32KB の上限に対する安全な大きさ
   };
   const shardOf = id => { let h = 0; const t = String(id); for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0; return h % SPLIT.shards; };
-  const settingsOf = st => ({ categories: st.categories, timelines: st.timelines, editorHistory: (st.editorHistory || []).slice(-PROP.maxEditors), display: st.display, settingsAt: st.settingsAt || 0 });
+  const settingsOf = st => ({ categories: st.categories, timelines: st.timelines, editorHistory: (st.editorHistory || []).slice(-PROP.maxEditors), display: st.display, settingsAt: st.settingsAt || 0, structAt: st.structAt || 0, viewAt: st.viewAt || 0 });
+  // 設定を持たない(合わせるときに必ず負ける)形
+  const noSettings = st => Object.assign({}, settingsOf(st), { settingsAt: 0, structAt: 0, viewAt: 0 });
+  // 構成: カテゴリ(名前と並び)・グループの条件と並び・編集者の履歴
+  const structSig = st => JSON.stringify({
+    c: st.categories.map(c => [c.id, c.name]),
+    t: st.timelines.map(t => { const o = Object.assign({}, t); delete o.view; delete o.unreadOnly; return o; }),
+    e: (st.editorHistory || []).slice(-PROP.maxEditors)
+  });
+  // 見え方: 表示設定・列ごとの表示(未読/新規/更新/すべて)・カテゴリの開閉(タイムライン側で変えるもの)
+  const viewSig = st => JSON.stringify({
+    d: st.display,
+    c: st.categories.map(c => [c.id, !!c.collapsed]),
+    t: st.timelines.map(t => [t.id, t.view, t.unreadOnly])
+  });
   function unpackState(value) {
     if (!value) return null;
     if (value.f === 2) return normalizeState(Object.assign({}, value.s, { read: unpackRead(value.r) }));
@@ -618,8 +635,20 @@
   const recordState = rec => !rec ? null : rec.value ? unpackState(rec.value) : rec.state ? normalizeState(rec.state) : null;
   // 別のタブ・PC の保存と合わせる: 既読は操作の新しい方、グループの設定は後から変更した方
   function mergeStates(mine, theirs) {
-    const base = (theirs.settingsAt || 0) > (mine.settingsAt || 0) ? theirs : mine;
-    return normalizeState(Object.assign({}, settingsOf(base), { read: mergeRead(theirs.read, mine.read) }));
+    // 構成は構成を後から変えた方、見え方は見え方を後から変えた方を残す
+    // (タイムラインで表示を切り替えただけのタブが、設定ページで足したグループを古い構成で上書きしないように)
+    const sA = x => x.structAt != null ? x.structAt : (x.settingsAt || 0);
+    const vA = x => x.viewAt != null ? x.viewAt : (x.settingsAt || 0);
+    const sb = sA(theirs) > sA(mine) ? theirs : mine;
+    const vb = vA(theirs) > vA(mine) ? theirs : mine;
+    const vCat = new Map(vb.categories.map(c => [c.id, c])), vTl = new Map(vb.timelines.map(t => [t.id, t]));
+    return normalizeState({
+      categories: sb.categories.map(c => vCat.has(c.id) ? Object.assign({}, c, { collapsed: vCat.get(c.id).collapsed }) : c),
+      timelines: sb.timelines.map(t => vTl.has(t.id) ? Object.assign({}, t, { view: vTl.get(t.id).view, unreadOnly: vTl.get(t.id).unreadOnly }) : t),
+      editorHistory: sb.editorHistory, display: vb.display,
+      structAt: sA(sb), viewAt: vA(vb), settingsAt: Math.max(sA(sb), vA(vb)),
+      read: mergeRead(theirs.read, mine.read)
+    });
   }
 
   const stores = new Map();
@@ -684,7 +713,7 @@
             // このブラウザに記録がない(初めて開く PC・控えを消した)ときは、同期ページから設定と既読を読むまで「読み込み中」を出す
             const first = !saved;
             s.state = saved || normalizeState(window.CFR_INITIAL_STATE || null);
-            lastSettings = settingsSig(s.state);
+            rememberSettings(s.state);
             try { const pk = packState(s.state); s.storage.bytes = pk.bytes; s.storage.count = pk.count; } catch (e) {}
             updateRemoteInfo();
             if (first) scheduleSave();
@@ -1178,7 +1207,7 @@
       }
       slog(`別の PC(${last.pc})の書き込みから ${keys.length} 個を読み込み`);
       // 設定を読まなかったときは今の設定のまま(既読だけ合わせる)
-      const base = meta ? meta.s : Object.assign({}, settingsOf(s.state), { settingsAt: 0 });
+      const base = meta ? meta.s : noSettings(s.state);
       return normalizeState(Object.assign({}, base, { read }));
     }
     // ---- cfr-last: 最後に書いた PC と、最近の既読の操作(ジャーナル) ----
@@ -1204,7 +1233,7 @@
     // 取り込む: 既読の操作(と、必要なら設定)を合わせる
     function applyOps(ops, meta) {
       if (!Object.keys(ops).length && !meta) return;
-      const base = meta ? meta.s : Object.assign({}, settingsOf(s.state), { settingsAt: 0 });
+      const base = meta ? meta.s : noSettings(s.state);
       applySaved(normalizeState(Object.assign({}, base, { read: ops })), true);
     }
     // cfr-last を取り込む。j で足りないとき(前回の同期より前に j が切り詰められていた)は、変わった property を読む
@@ -1217,7 +1246,7 @@
       const covered = (last.js || 0) <= (syncInfo.seenAt || 0) && syncInfo.seenAt > 0;
       if (!covered && last.pc !== myPc) {
         const st = last.v ? await pullChanged(last) : (await pullAll()).st;
-        if (st) { ops = mergeOps(st.read, ops); if (st.settingsAt) meta = { s: settingsOf(st) }; }
+        if (st) { ops = mergeOps(st.read, ops); if (st.settingsAt || st.structAt || st.viewAt) meta = { s: settingsOf(st) }; }
       } else if (last.v && last.v[SPLIT.keyMeta] != null && last.v[SPLIT.keyMeta] !== remote.ver[SPLIT.keyMeta]) {
         // 設定が変わっていた
         const r = await call("get", o => source.getProp(syncPage(), SPLIT.keyMeta, o));
@@ -1300,15 +1329,22 @@
       if (remote.sent[key] === str) return;
       if (remote.ver[key] == null && key !== SPLIT.keyMeta && !(value.r || "").length) { remote.sent[key] = str; return; }   // 空のものは作らない
       const page = syncPage();
+      let str2 = str;
       try {
         remote.ver[key] = await call("put", o => source.putProp(page, key, value, remote.ver[key] == null ? null : remote.ver[key], o));
       } catch (e) {
         if (![400, 404, 409].includes(e.status)) throw e;
+        // 版がずれていた = 別の PC が書いていた。今の内容を読んで合わせてから書く(読み直しは上書きのために必要なので、通信は増えない)
         const cur = await call("get", o => source.getProp(page, key, o));
+        if (cur && cur.value) {
+          if (key === SPLIT.keyMeta && cur.value.s) applySaved(normalizeState(Object.assign({}, cur.value.s, { read: {} })), true);   // 構成・見え方はそれぞれ新しい方
+          else if (key !== SPLIT.keyMeta) applyOps(unpackRead(cur.value.r || ""), null);                                                  // 既読は操作の新しい方
+          value = propValue(key, shownIds()); str2 = JSON.stringify(value);
+        }
         remote.ver[key] = await call("put", o => source.putProp(page, key, value, cur ? cur.version : null, o));
       }
-      remote.sent[key] = str;
-      slog(`書き込み: ${key}(v${remote.ver[key]}・${(utf8Len(str) / 1024).toFixed(1)}KB・${(s.sync.times.put / 1000).toFixed(1)}秒)`);
+      remote.sent[key] = str2;
+      slog(`書き込み: ${key}(v${remote.ver[key]}・${(utf8Len(str2) / 1024).toFixed(1)}KB・${(s.sync.times.put / 1000).toFixed(1)}秒)`);
     }
     const versions = () => { const v = {}; allKeys().forEach(k => { if (remote.ver[k] != null) v[k] = remote.ver[k]; }); return v; };
     let pushQueued = false;
@@ -1452,10 +1488,10 @@
     }
     async function saveLocal() {
       const packAt = Date.now();
-      let pk = null;
+      let pk = null, merged = null;
       await stateUpdate(stateKey(), cur => {
         const theirs = recordState(cur);
-        const merged = theirs ? mergeStates(s.state, theirs) : s.state;   // 別のタブの既読も合わせる
+        merged = theirs ? mergeStates(s.state, theirs) : s.state;   // 別のタブの既読と設定も合わせる
         pk = packState(merged);
         return { user: s.user && s.user.username, savedAt: Date.now(), value: pk.value };
       });
@@ -1464,16 +1500,21 @@
       Object.keys(cur).forEach(id => { if ((cur[id].t || 0) >= packAt) next[id] = cur[id]; });
       s.state.read = next;
       s.storage.bytes = pk.bytes; s.storage.count = pk.count;
+      // 別のタブで変えた設定の方が新しければ、このタブにも反映する(知らせを受け取れなかったタブでも)
+      if (merged && (structSig(merged) !== structSig(s.state) || viewSig(merged) !== viewSig(s.state))) applySaved(Object.assign({}, merged, { read: {} }), false);
     }
 
-    // グループの設定(変更時刻を除く)。変わったら変更時刻を記録し、同期ページにも書く
-    const settingsSig = st => JSON.stringify(settingsOf(Object.assign({}, st, { settingsAt: 0 })));
-    let lastSettings = null;
+    // グループの設定。構成と見え方のそれぞれで、変わったら変更時刻を記録し、同期ページにも書く
+    let lastStruct = null, lastView = null;
+    const rememberSettings = st => { lastStruct = structSig(st); lastView = viewSig(st); };
     async function flush() {
       saveTimer = null;
-      const cur = settingsSig(s.state);
-      if (lastSettings !== null && cur !== lastSettings) { s.state.settingsAt = Date.now(); markMeta(); }
-      lastSettings = cur;
+      const ss = structSig(s.state), vs = viewSig(s.state), now = Date.now();
+      let changed = false;
+      if (lastStruct !== null && ss !== lastStruct) { s.state.structAt = now; changed = true; }
+      if (lastView !== null && vs !== lastView) { s.state.viewAt = now; changed = true; }
+      if (changed) { s.state.settingsAt = now; markMeta(); }
+      lastStruct = ss; lastView = vs;
       try {
         await saveLocal();
         s.saveError = null;
@@ -1496,7 +1537,7 @@
       const before = {};
       s.state.timelines.forEach(t => { before[t.id] = sigOf(t, opts.days); });
       s.state = next;
-      lastSettings = settingsSig(next);
+      rememberSettings(next);
       emit("state");
       // 条件が変わった・増えたグループだけ取り直す(取得を始める前なら、あとの全体の取得に任せる)
       if (fetchStarted) s.state.timelines.forEach(t => { if (before[t.id] !== sigOf(t, opts.days)) enqueue(t, false, true); });
@@ -1504,6 +1545,16 @@
     }
     s.reloadSaved = reloadSaved;
     function listenOtherTabs() {
+      // 画面に戻ったときは、このブラウザの保存を読み直す(別のタブで変えた設定・既読を、知らせを受け取れなかったときも反映)
+      let lastReload = 0;
+      const reloadOnReturn = () => {
+        if (document.visibilityState === "hidden" || Date.now() - lastReload < 2000) return;
+        lastReload = Date.now();
+        reloadSaved();
+      };
+      document.addEventListener("visibilitychange", reloadOnReturn);
+      window.addEventListener("focus", reloadOnReturn);
+      window.addEventListener("pageshow", e => { if (e.persisted) reloadOnReturn(); });
       if (syncOn()) {
         // 離れるときは未送信の分を書き始める。しばらくして戻ったときは、最後に書いた PC を確かめる
         const onVis = () => {
