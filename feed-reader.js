@@ -58,7 +58,7 @@
  *   data-days           取得する日数(既定 30)
  *   data-limit / data-max  1回の取得件数・1グループの上限の既定値(既定 50 / 500)。設定画面の値が優先
  *   data-concurrency    同時に取得するタイムライン数(既定 3)
- *   data-height         グループ(列)の高さ px の既定値(既定 640)。グループ設定マクロの表示設定で一律に変更できる
+ *   data-height         グループ(列)の高さ px の既定値(書かなければ画面の高さに合わせる)。グループ設定マクロの表示設定で一律に変更できる
  *   data-cfr-theme      "light"(既定) | "dark" | "auto"
  *   data-fonts          "google"(既定: Google Fonts を読み込む) | "off"(端末のフォントだけを使う)
  *                       auto: Confluence のカラーモード(html[data-color-mode])があればそれに、無ければOSの設定に合わせる
@@ -79,7 +79,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.16.1";
+  CFR.version = "2.17.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -87,7 +87,7 @@
   const HEIGHTS = [null, 320, 480, 640, 800, 1000];
   const MIN_H = 200, MAX_H = 2000;
   const clampH = v => Math.min(MAX_H, Math.max(MIN_H, Math.round(v)));
-  const heightLabel = (h, fallback) => h ? `${h}px` : `既定(${fallback}px)`;
+  const heightLabel = (h) => h ? `${h}px` : "画面に合わせる(既定)";
   // グループ(列)の横幅。null は既定の 300px
   const WIDTHS = [null, 240, 280, 340, 400, 480];
   const MIN_W = 200, MAX_W = 800, DEFAULT_W = 300;
@@ -940,7 +940,13 @@
     s.fetchAll = (full) => {
       const rows = rowsOf(s.state);
       const open = [], later = [];
-      rows.forEach(r => { const bucket = (r.cat && r.cat.collapsed) ? later : open; r.tls.forEach(t => bucket.push(t)); });
+      // 開いているタブのカテゴリを先に取得する(タブ表示でないときは、たたんだカテゴリを後に)
+      const focus = s.focusRow;
+      rows.forEach(r => {
+        const id = r.cat ? r.cat.id : "__loose__";
+        const bucket = focus ? (id === focus ? open : later) : ((r.cat && r.cat.collapsed) ? later : open);
+        r.tls.forEach(t => bucket.push(t));
+      });
       open.concat(later).forEach(t => enqueue(t, false, full));
       return s.whenIdle();
     };
@@ -1699,6 +1705,21 @@
   .all-hidden b { display: block; color: var(--text); font-size: 14px; }
   .rows:focus { outline: none; }
   .card.viewing { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .cat-tabs { flex-basis: 100%; display: flex; align-items: flex-end; gap: 8px; margin: 2px -12px -10px; padding: 0 12px; border-top: 1px solid var(--line-soft, var(--line)); min-width: 0; }
+  .cat-tabs[hidden] { display: none; }
+  .tab-list { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: thin; flex: 1; min-width: 0; }
+  .cat-tab { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; color: var(--text-sub); font: inherit; font-size: 13px; padding: 9px 12px 8px; white-space: nowrap; cursor: pointer; position: relative; border-radius: var(--r-sm, 6px) var(--r-sm, 6px) 0 0; }
+  .cat-tab:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+  .cat-tab[aria-selected="true"] { color: var(--text); font-weight: 700; }
+  .cat-tab[aria-selected="true"]::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2.5px; border-radius: 2px; background: var(--accent); }
+  .cat-tab.none:not([aria-selected="true"]) .tab-name { color: var(--text-faint); }
+  .cat-tab:disabled { cursor: default; opacity: .38; }
+  .cat-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .cat-tab .col-count { font-size: 11px; }
+  .tab-hits { font: 600 11px var(--mono, monospace); color: var(--text-sub); background: var(--surface-2); border-radius: 999px; padding: 0 6px; }
+  .tab-busy { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: cfr-spin .8s linear infinite; }
+  .cat-tabs > .mark.all { margin-bottom: 6px; }
+  .all-hidden button { margin-top: 12px; }
   .bar .hits { font-size: 12px; color: var(--text-sub); white-space: nowrap; }
   .bar .hits .num { color: var(--accent); font-weight: 700; }
   .card .meta mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
@@ -2061,6 +2082,8 @@
       max: Math.max(1, num(el.getAttribute("data-max"), DEFAULTS.max)),
       concurrency: Math.max(1, num(el.getAttribute("data-concurrency"), DEFAULTS.concurrency)),
       height: num(el.getAttribute("data-height"), DEFAULTS.height),
+      // data-height を書いたときだけ、その高さを既定にする(書かなければ画面の高さに合わせる)
+      heightAttr: el.hasAttribute("data-height") ? num(el.getAttribute("data-height"), DEFAULTS.height) : null,
       pruneDays: DEFAULTS.pruneDays,
       theme: el.getAttribute("data-cfr-theme") || "light",
       fonts: el.getAttribute("data-fonts") || "google",
@@ -2500,6 +2523,7 @@
         <span class="save-err" data-sum="err"></span>
         <span class="stamp" data-sum="stamp"></span>
         <button type="button" class="mark all" data-act="refresh-all" title="すべて更新(新しい更新を取得)" aria-label="すべて更新">${REFRESH_SVG}</button>
+        <div class="cat-tabs" data-sum="tabs" hidden></div>
       </div>
       <div class="bar-spacer" hidden></div>
       <div class="rows" tabindex="-1"></div>`;
@@ -2512,7 +2536,83 @@
     const colScroll = {};
 
     const rowScroll = {};
-    const colHeight = () => store.state.display.height || opts.height;
+    // 列の高さ: 設定 → data-height → 画面に合わせる(上部のバー・タブの下から画面の下端まで)
+    const fitHeight = () => {
+      const top = (opts.stickyTop != null ? opts.stickyTop : measureStickyTop()) + (barEl.offsetHeight || 96);
+      return Math.max(MIN_H, Math.round(window.innerHeight - top - 36));
+    };
+    const colHeight = () => store.state.display.height || opts.heightAttr || fitHeight();
+    // ---- 大カテゴリのタブ ----
+    const TAB_KEY = `cfr-tab:${location.origin}|${opts.profile}`;
+    let activeRow = null, tabsChosen = false;
+    try { activeRow = localStorage.getItem(TAB_KEY); } catch (e) { activeRow = null; }
+    store.focusRow = activeRow;
+    const rowIdOf = r => r.cat ? r.cat.id : "__loose__";
+    const tabMode = () => rowsOf(store.state).length > 1;
+    // 既読のグループを隠すとき、未読の列が1つもないカテゴリのタブは押せない
+    const rowEnabled = r => !hideEmpty() || r.tls.some(t => !colHidden(t));
+    // この列が今の表示に出ているべきか(タブ・たたみ・既読のグループを隠す)
+    function wantShown(t) {
+      if (hideEmpty() && colHidden(t)) return false;
+      if (tabMode()) return (t.categoryId && store.state.categories.some(c => c.id === t.categoryId) ? t.categoryId : "__loose__") === activeRow;
+      const c = store.state.categories.find(x => x.id === t.categoryId);
+      return c ? !c.collapsed : !looseCollapsed;
+    }
+    function currentRow(rows) {
+      let r = rows.find(x => rowIdOf(x) === activeRow);
+      // 最初に開いたとき(と、選んでいたカテゴリがなくなったとき)は、押せる最初のタブ
+      if (!r || (!tabsChosen && !rowEnabled(r))) r = rows.find(rowEnabled) || null;
+      if (r) activeRow = rowIdOf(r);
+      tabsChosen = true;
+      store.focusRow = activeRow;
+      return r;
+    }
+    function selectRow(id) {
+      activeRow = id; tabsChosen = true;
+      try { localStorage.setItem(TAB_KEY, id); } catch (e) { /* 使えない環境 */ }
+      store.focusRow = id;
+      render();
+    }
+    function renderTabs() {
+      const el = barEl.querySelector('[data-sum="tabs"]');
+      if (!el) return;
+      if (!tabMode() || !store.ready) { el.hidden = true; el.innerHTML = ""; return; }
+      const rows = rowsOf(store.state);
+      const focused = shadow.activeElement && shadow.activeElement.closest && shadow.activeElement.closest(".cat-tab");
+      const focusId = focused ? focused.dataset.row : null;
+      const searching = terms.length > 0;
+      const tabs = rows.map(r => {
+        const id = rowIdOf(r), on = id === activeRow, en = rowEnabled(r);
+        const pages = pagesOfRow(r.tls);
+        const unread = pages.filter(store.isUnread);
+        const nNew = unread.filter(p => !store.isUpdated(p)).length, nUpd = unread.length - nNew;
+        const hits = searching ? pages.filter(p => matches(p) && r.tls.some(t => (store.cache[t.id] || []).includes(p) && inView(t, p))).length : 0;
+        const busy = !r.tls.some(t => store.cache[t.id]) && r.tls.some(t => store.isBusy(t.id));
+        const cnt = searching ? `<span class="tab-hits">${hits}</span>`
+          : busy ? `<span class="tab-busy" aria-hidden="true"></span>`
+          : `${nNew ? `<span class="col-count">${nNew}</span>` : ""}${nUpd ? `<span class="col-count upd">${nUpd}</span>` : ""}`;
+        return `<button type="button" class="cat-tab ${unread.length ? "" : "none"}" role="tab" data-act="tab" data-row="${esc(id)}" aria-selected="${on}" tabindex="${on ? 0 : -1}" ${en ? "" : `disabled aria-disabled="true" title="未読のグループがありません"`}><span class="tab-name">${esc(r.cat ? r.cat.name : "未分類")}</span>${cnt}</button>`;
+      }).join("");
+      const cur = rows.find(r => rowIdOf(r) === activeRow);
+      const canRead = cur && pagesOfRow(cur.tls).some(p => store.isUnread(p) && matches(p));
+      el.innerHTML = `<div class="tab-list" role="tablist" aria-label="大カテゴリ">${tabs}</div>${cur ? `<button type="button" class="mark all" data-act="read-row" data-row="${esc(activeRow)}" ${canRead ? "" : "disabled"} title="${searching ? "このカテゴリの一致したページをすべて既読にする" : "このカテゴリをすべて既読にする"}" aria-label="${esc(cur.cat ? cur.cat.name : "未分類")}をすべて既読にする">${CHECK_SVG}</button>` : ""}`;
+      el.hidden = false;
+      if (focusId) { const b = el.querySelector(`.cat-tab[data-row="${cssId(focusId)}"]`); if (b && !b.disabled) b.focus({ preventScroll: true }); }
+    }
+    // タブは ← → でも切り替えられる
+    barEl.addEventListener("keydown", e => {
+      const t = e.target.closest && e.target.closest(".cat-tab");
+      if (!t || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+      e.preventDefault();
+      const all = Array.from(barEl.querySelectorAll(".cat-tab:not(:disabled)"));
+      const i = all.indexOf(t), next = all[(i + (e.key === "ArrowRight" ? 1 : all.length - 1)) % all.length];
+      if (next) { selectRow(next.dataset.row); const b = barEl.querySelector(`.cat-tab[data-row="${cssId(next.dataset.row)}"]`); if (b) b.focus(); }
+    });
+    window.addEventListener("resize", () => {
+      if (store.state.display.height || opts.heightAttr) return;
+      const h = colHeight() + "px";
+      boardEl.querySelectorAll(".cols").forEach(c => { c.style.height = h; });
+    });
     const seenCards = new Set(); // 一度表示したカード(ページID:版)
     const colWidth = () => store.state.display.width || DEFAULT_W;
     let looseCollapsed = false;
@@ -2674,8 +2774,8 @@
         store.state.timelines.forEach(t => {
           if (!(store.cache[t.id] || []).some(p => ids.has(p.id))) return;
           const shown = !!boardEl.querySelector(`.col[data-tl="${cssId(t.id)}"]`);
-          // 隠す設定のときは、列が出る・消えるなら全体を描き直す
-          if (hideEmpty() && shown === colHidden(t)) pendingFull = true;
+          // 列が出る・消えるなら全体を描き直す(隠す設定・タブ)
+          if (shown !== wantShown(t)) pendingFull = true;
           else if (shown) pendingCols.add(t.id);
         });
         if (!raf) raf = (window.requestAnimationFrame || setTimeout)(flushRender);
@@ -2683,7 +2783,7 @@
       }
       const tlOf = id && store.state.timelines.find(t => t.id === id);
       const colShownNow = id && !!boardEl.querySelector(`.col[data-tl="${cssId(id)}"]`);
-      if (tlOf && hideEmpty() && (why === "status" || why === "pages") && colShownNow === colHidden(tlOf) && !(store.state.categories.find(c => c.id === tlOf.categoryId) || {}).collapsed) pendingFull = true;
+      if (tlOf && (why === "status" || why === "pages") && colShownNow !== wantShown(tlOf)) pendingFull = true;
       else if (id && (why === "status" || why === "progress" || why === "pages") && colShownNow) pendingCols.add(id);
       else if (id && (why === "status" || why === "progress" || why === "pages")) { /* 折りたたみ中の列: 集計だけ */ }
       else pendingFull = true;
@@ -2752,6 +2852,7 @@
       if (stamp) stamp.title = store.sync.pending ? `同期ページに未送信: ${store.sync.pending} 個` : "";
       if (stamp && store.syncing) stamp.textContent = store.sync.job === "書き込み" ? "同期中(書き込み)…" : "同期中…";
       else if (stamp && store.fetchedAt) stamp.textContent = `${store.fetchedAt.getHours()}:${String(store.fetchedAt.getMinutes()).padStart(2, "0")} 更新`;
+      renderTabs();
       rowsOf(store.state).forEach(row => {
         const id = row.cat ? row.cat.id : "__loose__";
         const el = boardEl.querySelector(`[data-sum="${cssId(id)}"]`);
@@ -2780,9 +2881,17 @@
       } else if (!tls.length && !catCount) {
         html += `<div class="empty-board"><b>タイムラインがまだありません</b>グループ設定マクロでスペースや編集者を選んでタイムラインを追加してください。</div>`;
       } else {
-        html += rows.map(renderRow).join("");
-        if (hideEmpty() && !html.trim()) {
-          html = `<div class="all-hidden"><b>未読のグループはありません</b></div>`;
+        if (tabMode()) {
+          // タブ表示: 選んでいるカテゴリだけを描く
+          const row = currentRow(rows);
+          if (!row) html = `<div class="all-hidden"><b>未読のグループはありません</b></div>`;
+          else html = renderRow(row, true) || `<div class="all-hidden"><b>このカテゴリの未読はなくなりました</b>${rows.some(r => rowIdOf(r) !== activeRow && rowEnabled(r)) ? `<button type="button" data-act="next-tab">未読のある次のカテゴリへ</button>` : ""}</div>`;
+        } else {
+          store.focusRow = null;
+          html += rows.map(r => renderRow(r, false)).join("");
+          if (hideEmpty() && !html.trim()) {
+            html = `<div class="all-hidden"><b>未読のグループはありません</b></div>`;
+          }
         }
       }
       const sc = scrollParent(host);
@@ -2801,7 +2910,7 @@
       boardEl.querySelectorAll(".cols").forEach(c => { if (rowScroll[c.dataset.row]) c.scrollLeft = rowScroll[c.dataset.row]; });
     }
 
-    function renderRow(row) {
+    function renderRow(row, asTab) {
       const rowId = row.cat ? row.cat.id : "__loose__";
       // 隠す設定のとき: 未読のない列を外し、列が1つも残らないカテゴリは行ごと出さない
       if (hideEmpty()) {
@@ -2809,14 +2918,14 @@
         if (!vis.length) return "";
         row = Object.assign({}, row, { tls: vis });
       }
-      const onlyRow = !row.cat && !store.state.categories.length; // カテゴリ未使用なら見出しを出さない
-      const collapsed = row.cat ? row.cat.collapsed : looseCollapsed;
+      const onlyRow = asTab || (!row.cat && !store.state.categories.length); // タブ表示・カテゴリ未使用なら見出しを出さない
+      const collapsed = asTab ? false : (row.cat ? row.cat.collapsed : looseCollapsed);
       const unread = pagesOfRow(row.tls).filter(p => store.isUnread(p) && matches(p)).length;
       const name = row.cat ? row.cat.name : "未分類";
 
       const cols = row.tls.length
         ? `<div class="cols" data-row="${rowId}" style="height:${colHeight()}px; --col-w:${colWidth()}px">${row.tls.map(renderCol).join("")}</div>`
-        : `<div class="row-empty">このカテゴリにはまだタイムラインがありません。グループ設定でタイムラインのカテゴリを「${esc(name)}」にすると、この行に並びます。</div>`;
+        : `<div class="row-empty">このカテゴリにはまだタイムラインがありません。グループ設定でタイムラインのカテゴリを「${esc(name)}」にすると、ここに並びます。</div>`;
 
       if (onlyRow) return `<div class="row">${cols}</div>`;
 
@@ -2975,6 +3084,13 @@
           const id = btn.dataset.row;
           if (id === "__loose__") { looseCollapsed = !looseCollapsed; render(); }
           else { const c = store.state.categories.find(x => x.id === id); if (c) store.updateCategory(id, { collapsed: !c.collapsed }); }
+          break;
+        }
+        case "tab": if (!btn.disabled) selectRow(btn.dataset.row); break;
+        case "next-tab": {
+          const rows = rowsOf(store.state), i = rows.findIndex(r => rowIdOf(r) === activeRow);
+          const next = rows.slice(i + 1).concat(rows.slice(0, Math.max(0, i))).find(rowEnabled);
+          if (next) selectRow(rowIdOf(next));
           break;
         }
         case "read-row": {
@@ -3530,13 +3646,13 @@
         <div class="field">
           <span class="lab">グループの高さ</span>
           <div class="chips" role="group" aria-label="グループの高さ">
-            ${HEIGHTS.map(h => `<button type="button" class="opt" data-act="h-set" data-v="${h || ""}" aria-pressed="${cur === h}">${heightLabel(h, DEFAULTS.height)}</button>`).join("")}
+            ${HEIGHTS.map(h => `<button type="button" class="opt" data-act="h-set" data-v="${h || ""}" aria-pressed="${cur === h}">${heightLabel(h)}</button>`).join("")}
           </div>
           <div class="add-row">
             <input id="cfr-h-custom" class="text" type="number" min="${MIN_H}" max="${MAX_H}" step="20" placeholder="任意の高さ(px)" value="${cur && !HEIGHTS.includes(cur) ? cur : ""}">
             <button type="button" data-act="h-custom">適用</button>
           </div>
-          <span class="help">すべてのグループ(タイムラインの列)に一律で適用し、カテゴリの行もこの高さになります。「既定」はタイムラインマクロの data-height(指定がなければ ${DEFAULTS.height}px)です。列の上にカーソルがある間は列の中だけがスクロールし、端に着いてもページはスクロールしません。</span>
+          <span class="help">すべてのグループ(タイムラインの列)に一律で適用します。「画面に合わせる」は、上部のバーとタブの下から画面の下端までの高さです(タイムラインマクロに data-height を書いたときは、その高さが既定になります)。列の上にカーソルがある間は列の中だけがスクロールし、端に着いてもページはスクロールしません。</span>
         </div>
         <div class="field">
           <span class="lab">グループの横幅</span>
@@ -3743,7 +3859,7 @@
         if (act === "h-custom" && !v) { toast(`${MIN_H}〜${MAX_H} の数値を入力してください`); return; }
         v = v ? clampH(v) : null;
         store.setDisplay({ height: v });
-        toast(`グループの高さを「${heightLabel(v, DEFAULTS.height)}」にしました`);
+        toast(`グループの高さを「${heightLabel(v)}」にしました`);
         return;
       }
       if (act.indexOf("cat-") === 0) {
