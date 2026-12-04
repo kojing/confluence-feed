@@ -61,6 +61,7 @@
  *   data-height         グループ(列)の高さ px の既定値(書かなければ画面の高さに合わせる)。グループ設定マクロの表示設定で一律に変更できる
  *   data-cfr-theme      "light"(既定) | "dark" | "auto"
  *   data-fonts          "google"(既定: Google Fonts を読み込む) | "off"(端末のフォントだけを使う)
+ *   data-favicon        "on"(既定: ページのタブのアイコンを Feed Reader のものにし、未読があれば点を付ける) | "off"
  *                       auto: Confluence のカラーモード(html[data-color-mode])があればそれに、無ければOSの設定に合わせる
  *
  * ■ 読み込み
@@ -79,7 +80,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.17.0";
+  CFR.version = "2.17.1";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -107,6 +108,33 @@
   const DEFAULT_COLORS = { unreadColor: "#f07b1a", updatedColor: "#7b4dff" };
   const COLOR_PRESETS = ["#f07b1a", "#e5484d", "#d4a10f", "#12a16b", "#11998a", "#2f6bff", "#7b4dff", "#d6458f"];
   // 指定色から、カード背景用の淡い色を作る(テーマの背景色と混ぜるのでダークでも馴染む)
+  // ---- ファビコン(マクロを置いたページのタブのアイコン) ----
+  // 青の角丸に、TweetDeck 風の3本の列。未読があれば右上に点(新規の未読があれば未読の色、更新だけなら更新の色)
+  const FAVICON_DEF = { unread: "#DD7A00", updated: "#6A4BD8" };
+  function faviconSvg(dot) {
+    const cols = `<rect x="6" y="8" width="5.5" height="17" rx="1.6" fill="#fff"/><rect x="13.25" y="8" width="5.5" height="12" rx="1.6" fill="#fff" fill-opacity=".85"/><rect x="20.5" y="8" width="5.5" height="15" rx="1.6" fill="#fff" fill-opacity=".7"/>`;
+    const mark = dot ? `<circle cx="26" cy="6" r="5.5" fill="${dot}" stroke="#fff" stroke-width="2"/>` : "";
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="1" y="2" width="30" height="29" rx="7" fill="#2457D6"/>${cols}${mark}</svg>`;
+  }
+  let faviconKey = null;
+  function setFavicon(dot) {
+    const key = dot || "none";
+    if (key === faviconKey) return;
+    faviconKey = key;
+    try {
+      const href = "data:image/svg+xml," + encodeURIComponent(faviconSvg(dot));
+      let link = document.getElementById("cfr-favicon");
+      if (!link) {
+        // Confluence のアイコンを外して、こちらを付ける(ブラウザは最後のものより確実にこちらを使う)
+        document.querySelectorAll('link[rel~="icon"], link[rel="shortcut icon"]').forEach(l => { l.setAttribute("data-cfr-was", l.rel); l.rel = "cfr-off-icon"; });
+        link = document.createElement("link");
+        link.id = "cfr-favicon"; link.rel = "icon"; link.type = "image/svg+xml";
+        document.head.appendChild(link);
+      }
+      link.href = href;
+    } catch (e) { /* 付けられなくても動く */ }
+  }
+
   function applyStateColors(root, display) {
     if (root.__cfrTheme) root.__cfrTheme.set(display.theme);
     const set = (name, c) => {
@@ -2087,6 +2115,8 @@
       pruneDays: DEFAULTS.pruneDays,
       theme: el.getAttribute("data-cfr-theme") || "light",
       fonts: el.getAttribute("data-fonts") || "google",
+      // ページのタブのアイコンを Feed Reader のものにする("off" で付けない)
+      favicon: (el.getAttribute("data-favicon") || "on") !== "off",
       stickyTop: el.hasAttribute("data-sticky-top") ? num(el.getAttribute("data-sticky-top"), 0) : null
     };
   }
@@ -2835,7 +2865,15 @@
       }
       if (sc && sc.scrollTop !== pageTop) sc.scrollTop = pageTop;
     }
+    function updateFavicon() {
+      if (!opts.favicon) return;
+      const unread = store.allPages().filter(store.isUnread);
+      const hasNew = unread.some(p => !store.isUpdated(p));
+      const d = store.state.display;
+      setFavicon(!unread.length ? null : hasNew ? (d.unreadColor || FAVICON_DEF.unread) : (d.updatedColor || FAVICON_DEF.updated));
+    }
     function updateSummaries() {
+      updateFavicon();
       const bar = boardEl.querySelector('[data-sum="bar"]');
       if (bar) bar.innerHTML = barSummary();
       const hits = boardEl.querySelector('[data-sum="hits"]');
@@ -3268,6 +3306,8 @@
   function mountSettings(el) {
     const opts = readOpts(el);
     const store = getStore(opts);
+    // 設定ページにも同じアイコン(未読の点はタイムラインがあるページだけ)
+    if (opts.favicon && !document.getElementById("cfr-favicon")) setFavicon(null);
     const { shadow, root } = setupShadow(el, opts);
     root.innerHTML = `<div class="settings"></div>`;
     const wrap = root.firstElementChild;
