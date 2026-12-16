@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.17.1
+ * Confluence Feed Reader  v2.17.2
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.17.1";
+  CFR.version = "2.17.2";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -1111,7 +1111,8 @@
     const SYNC = {
       pushDelay: 8000,         // 最後の操作からこれだけ待ってまとめて書く
       pushMaxWait: 30000,      // 操作が続いても、これより長くはためない
-      recheckAfter: 5 * 60000, // 画面に戻ったとき、前回の確認からこれ以上たっていれば確かめる
+      recheckAfter: 30000,     // 画面に戻ったとき、前回の確認からこれ以上たっていれば確かめる
+      pollEvery: 3 * 60000,    // 開いて見ている間も、これごとに確かめる(別の PC で変えた設定・既読を取り込むため)
       timeout: 120000,         // 1回の通信の打ち切り
       retry: [60000, 5 * 60000, 15 * 60000],   // 失敗したときの再試行の間隔
       slowMs: 5000             // これより遅ければ「同期ページが重い」と知らせる
@@ -1348,7 +1349,8 @@
       emit("saved");
     }
     function markIds(ids) { if (!syncOn() || !ids.length) return; ids.forEach(id => pend.ids.add(id)); schedulePush(false); }
-    function markMeta() { if (!syncOn()) return; pend.meta = true; schedulePush(false); }
+    // 設定の変更はためずにすぐ書く(設定ページを閉じてほかの PC に移っても届いているように)
+    function markMeta() { if (!syncOn()) return; pend.meta = true; schedulePush(true); }
     function markAll() { if (!syncOn()) return; pend.all = true; schedulePush(true); }
     const pendingCount = () => pend.ids.size + (pend.meta ? 1 : 0) + (pend.all ? 1 : 0);
     function propValue(key, shown) {
@@ -1441,7 +1443,15 @@
     }
     // ページを閉じるときは、未送信の既読を cfr-last に keepalive で送っておく(1回の通信。届いたかは次に開いたときに確かめる)
     function flushOnLeave() {
-      if (!syncOn() || !pend.ids.size || !source.putKeepalive || remote.ver[KEY_LAST] == null) return;
+      if (!syncOn() || !source.putKeepalive || remote.ver[KEY_LAST] == null || (!pend.ids.size && !pend.meta)) return;
+      // 未送信の設定があれば先に送る(cfr-meta は数KB。cfr-last と合わせても keepalive の上限 64KB に収まる)
+      if (pend.meta && remote.ver[SPLIT.keyMeta] != null) {
+        const mv = propValue(SPLIT.keyMeta, shownIds());
+        if (source.putKeepalive(syncPage(), SPLIT.keyMeta, mv, remote.ver[SPLIT.keyMeta])) {
+          remote.ver[SPLIT.keyMeta] += 1;
+          remote.sent[SPLIT.keyMeta] = JSON.stringify(mv);
+        }
+      }
       const ops = {};
       pend.ids.forEach(id => { if (s.state.read[id]) ops[id] = s.state.read[id]; });
       const at = Date.now();
@@ -1597,6 +1607,11 @@
           if (Date.now() - (syncInfo.lastCheckAt || 0) >= SYNC.recheckAfter) check();
           markShown();
         };
+        // 開いて見ている間も、ときどき確かめる(見えていないときは通信しない)
+        setInterval(() => {
+          if (document.visibilityState === "hidden") return;
+          if (Date.now() - (syncInfo.lastCheckAt || 0) >= SYNC.pollEvery - 1000) check();
+        }, SYNC.pollEvery);
         document.addEventListener("visibilitychange", onVis);
         window.addEventListener("pagehide", () => { flushLocalNow(); flushOnLeave(); markShown(); });
       }
