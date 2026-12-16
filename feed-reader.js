@@ -1,5 +1,6 @@
 /*!
- * Confluence Feed Reader  v2.9.0
+ * Confluence Feed Reader  v2.17.1
+ * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
  *
