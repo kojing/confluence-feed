@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.18.0
+ * Confluence Feed Reader  v2.18.1
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.18.0";
+  CFR.version = "2.18.1";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -1779,13 +1779,14 @@
   .card.viewing { outline: 2px solid var(--accent); outline-offset: -2px; }
   .cat-tabs { flex-basis: 100%; display: flex; align-items: flex-end; gap: 8px; margin: 2px -12px -10px; padding: 0 12px; border-top: 1px solid var(--line-soft, var(--line)); min-width: 0; }
   .cat-tabs[hidden] { display: none; }
-  .home-links { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: -2px; min-width: 0; }
+  .home-links { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: -2px; min-width: 0; }
   .home-links[hidden] { display: none; }
-  .home-link { display: inline-flex; align-items: center; gap: 5px; max-width: 220px; font-size: 12px; line-height: 1.4; color: var(--text-sub); text-decoration: none; padding: 3px 9px 3px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); white-space: nowrap; }
+  /* 目立つボタン: アクセント色の淡い塗り+太字。押すと濃い塗りに(transform は使わない。文字がにじむため) */
+  .home-link { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; font-size: 12.5px; font-weight: 700; line-height: 1.4; color: var(--accent); text-decoration: none; padding: 6px 12px 6px 10px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: var(--r-sm, 6px); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); white-space: nowrap; box-shadow: 0 1px 2px rgba(15,23,42,.08); transition: background-color .15s, color .15s, border-color .15s, box-shadow .15s; }
   .home-link span { overflow: hidden; text-overflow: ellipsis; }
-  .home-link svg { width: 12px; height: 12px; flex-shrink: 0; color: var(--text-faint); }
-  .home-link:hover { color: var(--accent); border-color: var(--accent); }
-  .home-link:hover svg { color: var(--accent); }
+  .home-link svg { width: 14px; height: 14px; flex-shrink: 0; color: currentColor; }
+  .home-link:hover { color: #fff; background: var(--accent); border-color: var(--accent); box-shadow: 0 3px 10px -3px color-mix(in srgb, var(--accent) 60%, transparent); }
+  .home-link:active { box-shadow: none; }
   .home-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .link-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .link-row .text.l-text { flex: 0 1 180px; min-width: 120px; }
