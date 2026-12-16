@@ -1,6 +1,6 @@
 # Confluence Feed Reader — 開発用プロンプト
 
-このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.17.2**。
+このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.18.0**。
 
 ---
 
@@ -53,8 +53,8 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
 | `CSS` | すべてのスタイル(ライト/ダークのトークン)。Shadow DOM に入れる |
 | マクロ共通 | `readOpts(el)`(data 属性)、`ensureFonts`、`setupShadow`、`applyTheme`、`makeToast` |
 | `createViewer` | ページの小窓(PiP)。iframe で Confluence のページを開く。ドラッグ・リサイズ・別ウィンドウ(Document PiP)・前のページに戻る |
-| `mountBoard(el)` | タイムライン。上部バー(未読数・検索・既読のグループを隠す・タブ)、列、カード、スクロール、固定バー |
-| `mountSettings(el)` | 設定画面。グループの一覧と編集、カテゴリ、「表示・取得の設定」(高さ・横幅・件数・テーマ・色・ページの開き方・保存先・書き出し/読み込み) |
+| `mountBoard(el)` | タイムライン。上部バー(未読数・検索・既読のグループを隠す・リンク `renderLinks`・タブ)、列、カード、スクロール、固定バー |
+| `mountSettings(el)` | 設定画面。グループの一覧と編集、カテゴリ、「表示・取得の設定」(リンク・高さ・横幅・件数・テーマ・色・ページの開き方・保存先・書き出し/読み込み) |
 | scan & boot | `.cfr-mount[data-cfr]` を探してマウント。800ms 後にもう一度探す |
 
 ---
@@ -69,6 +69,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
                  view:"unread"|"new"|"updated"|"all", unreadOnly, editorNames{} }],
   read:       { "<pageId>": { v:<既読時の版。0 は未読に戻した記録>, t:<操作時刻ms> } },
   editorHistory: [{ username, displayName }],
+  links:      [{ id, text, url }],   // 検索バーの下のリンク(構成。normalizeLinks で http(s) と / 始まりだけ許す。30 個まで)
   display:    { height, width, limit, max, theme, hideEmpty, openIn, unreadColor, updatedColor },  // null は既定
   settingsAt, structAt, viewAt   // 設定の変更時刻(下の「設定の合わせ方」)
 }
@@ -76,7 +77,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
 
 - **未読**: `read[id]` がない、または `read[id].v < ページの版`。**更新**: 既読にしたあと版が上がったもの(`isUpdated`)
 - 既読はページ単位で全グループ共通。同じページが複数のグループに出ていれば、どこで既読にしても全部で既読
-- **設定の合わせ方**: 「構成」(カテゴリ名と並び・グループの条件・editorHistory)と「見え方」(display・列の view・カテゴリの collapsed)を `structSig` / `viewSig` で別々に比べ、それぞれ `structAt` / `viewAt` の新しい方を残す。表示を切り替えただけのタブが、古い構成で上書きしないため
+- **設定の合わせ方**: 「構成」(カテゴリ名と並び・グループの条件・editorHistory・links)と「見え方」(display・列の view・カテゴリの collapsed)を `structSig` / `viewSig` で別々に比べ、それぞれ `structAt` / `viewAt` の新しい方を残す。表示を切り替えただけのタブが、古い構成で上書きしないため
 - **状態に項目を足すとき**: `normalizeState`(既定値と検証)→ 構成か見え方かを決めて `structSig` か `viewSig` に入れる → 個別の合わせ方が要るなら `mergeStates` → `settingsOf`(同期ページへ送る形)に含まれるか確認
 
 ---
@@ -111,6 +112,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
   - 通信はブラウザ全体で1つずつ(`runSync` + Web Locks)。打ち切り2分、失敗したら1/5/15分後に再試行
   - **書く**: 既読を付けると8秒ためて(最大30秒)、`cfr-last` のジャーナル `j` に足して1回だけ書く。設定の変更(`markMeta`)はためずにすぐ書き、閉じるときも keepalive で `cfr-meta` を送る。`j` が約24KB(`JMAX`)を超えたら 16 個に書き移して空にする。未送信の分(`pend`)はブラウザに記録し、閉じるときは keepalive で送る
   - **読む**: 開いたとき・30秒以上たって戻ったとき(`recheckAfter`)・見えている間は3分ごと(`pollEvery`)に `cfr-last` だけ読む(`check`)。前回より新しければ `j` から取り込み(`takeLast`)、`j` で足りないときだけ版の変わった property を読む(`pullChanged`)
+  - **書いている間の変更**: 書き込み中に設定がまた変わったら、`metaGen` で見分けて未送信の印を残し、次の書き込みで送る(以前は印が消え、後の変更が届かなかった)
   - **ぶつかったとき**: 書いて 409(版ずれ)なら、今の内容を読んで合わせてから書く(既読は操作の新しい方、設定は構成/見え方ごとに新しい方)
   - 初めての PC(ブラウザに記録なし)は同期ページ全体を読む(`pullAll`)。同期ページが空なら以前の保存先(設定ページ)から引き継ぐ
 - PC はブラウザごとの名札(`localStorage cfr-pc:<origin>`、検証では `window.CFR_PC_ID`)で見分ける
