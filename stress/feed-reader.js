@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.17.2
+ * Confluence Feed Reader  v2.18.0
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.17.2";
+  CFR.version = "2.18.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -214,6 +214,23 @@
     return `${sp} / ${ed}${lb ? " / " + lb : ""}${tl.includeComments ? " / コメント含む" : ""}`;
   }
 
+  // リンクの URL は http(s) と、/ で始まる Confluence 内のパスだけを許す(javascript: などを通さない)
+  function safeUrl(u) {
+    const t = String(u || "").trim();
+    if (!t) return "";
+    if (/^https?:\/\//i.test(t) || (t[0] === "/" && t[1] !== "/")) return t;
+    return "";
+  }
+  const LINK_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 9.5l3-3"/><path d="M7.2 4.6l1.1-1.1a2.8 2.8 0 0 1 4 4l-1.1 1.1"/><path d="M8.8 11.4l-1.1 1.1a2.8 2.8 0 0 1-4-4l1.1-1.1"/></svg>`;
+  function normalizeLinks(list) {
+    return (Array.isArray(list) ? list : []).map(l => l && ({
+      id: String(l.id || ("l" + Math.random().toString(36).slice(2, 9))),
+      text: String(l.text || "").slice(0, 60),
+      url: safeUrl(l.url)
+    })).filter(l => l && l.url).slice(0, LINKS_MAX);
+  }
+  const LINKS_MAX = 30;
+
   function normalizeState(v) {
     const s = (v && typeof v === "object") ? v : {};
     const timelines = Array.isArray(s.timelines) ? s.timelines : (Array.isArray(s.feeds) ? migrateFeeds(s.feeds) : []);
@@ -236,6 +253,8 @@
       })),
       read: (s.read && typeof s.read === "object") ? s.read : {},
       editorHistory: (Array.isArray(s.editorHistory) ? s.editorHistory : []).filter(e => e && e.username),
+      // 検索バーの下に並べるリンク(表示名と URL)
+      links: normalizeLinks(s.links),
       settingsAt: typeof s.settingsAt === "number" ? s.settingsAt : 0,
       // グループの構成(カテゴリ・グループの条件)と、見え方(表示設定・列の表示・カテゴリの開閉)を別々の時刻で合わせる
       structAt: typeof s.structAt === "number" ? s.structAt : (typeof s.settingsAt === "number" ? s.settingsAt : 0),
@@ -640,14 +659,15 @@
     maxChars: 30000                                    // 1つ 32KB の上限に対する安全な大きさ
   };
   const shardOf = id => { let h = 0; const t = String(id); for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0; return h % SPLIT.shards; };
-  const settingsOf = st => ({ categories: st.categories, timelines: st.timelines, editorHistory: (st.editorHistory || []).slice(-PROP.maxEditors), display: st.display, settingsAt: st.settingsAt || 0, structAt: st.structAt || 0, viewAt: st.viewAt || 0 });
+  const settingsOf = st => ({ categories: st.categories, timelines: st.timelines, editorHistory: (st.editorHistory || []).slice(-PROP.maxEditors), links: st.links || [], display: st.display, settingsAt: st.settingsAt || 0, structAt: st.structAt || 0, viewAt: st.viewAt || 0 });
   // 設定を持たない(合わせるときに必ず負ける)形
   const noSettings = st => Object.assign({}, settingsOf(st), { settingsAt: 0, structAt: 0, viewAt: 0 });
   // 構成: カテゴリ(名前と並び)・グループの条件と並び・編集者の履歴
   const structSig = st => JSON.stringify({
     c: st.categories.map(c => [c.id, c.name]),
     t: st.timelines.map(t => { const o = Object.assign({}, t); delete o.view; delete o.unreadOnly; return o; }),
-    e: (st.editorHistory || []).slice(-PROP.maxEditors)
+    e: (st.editorHistory || []).slice(-PROP.maxEditors),
+    l: st.links || []
   });
   // 見え方: 表示設定・列ごとの表示(未読/新規/更新/すべて)・カテゴリの開閉(タイムライン側で変えるもの)
   const viewSig = st => JSON.stringify({
@@ -674,7 +694,7 @@
     return normalizeState({
       categories: sb.categories.map(c => vCat.has(c.id) ? Object.assign({}, c, { collapsed: vCat.get(c.id).collapsed }) : c),
       timelines: sb.timelines.map(t => vTl.has(t.id) ? Object.assign({}, t, { view: vTl.get(t.id).view, unreadOnly: vTl.get(t.id).unreadOnly }) : t),
-      editorHistory: sb.editorHistory, display: vb.display,
+      editorHistory: sb.editorHistory, links: sb.links, display: vb.display,
       structAt: sA(sb), viewAt: vA(vb), settingsAt: Math.max(sA(sb), vA(vb)),
       read: mergeRead(theirs.read, mine.read)
     });
@@ -694,7 +714,7 @@
     const s = {
       source, opts,
       ready: false, error: null, user: null,
-      state: { categories: [], timelines: [], read: {}, editorHistory: [], display: { height: null, width: null, limit: null, max: null, theme: null, hideEmpty: false, openIn: null, unreadColor: null, updatedColor: null } }, version: null,
+      state: { categories: [], timelines: [], read: {}, editorHistory: [], links: [], display: { height: null, width: null, limit: null, max: null, theme: null, hideEmpty: false, openIn: null, unreadColor: null, updatedColor: null } }, version: null,
       cache: {}, errors: {}, loading: {}, fetchedAt: null, fromCache: false,
       spaces: [], editors: [], labels: [], saveError: null
     };
@@ -1069,6 +1089,12 @@
       scheduleSave(); emit("state");
     };
 
+    // 検索バーの下のリンク一覧の差し替え(構成として同期する)
+    s.setLinks = (list) => {
+      s.state.links = normalizeLinks(list);
+      scheduleSave(); emit("state");
+    };
+
     s.setDisplay = (patch) => {
       const before = s.state.display;
       s.state.display = Object.assign({}, s.state.display, patch);
@@ -1350,7 +1376,9 @@
     }
     function markIds(ids) { if (!syncOn() || !ids.length) return; ids.forEach(id => pend.ids.add(id)); schedulePush(false); }
     // 設定の変更はためずにすぐ書く(設定ページを閉じてほかの PC に移っても届いているように)
-    function markMeta() { if (!syncOn()) return; pend.meta = true; schedulePush(true); }
+    // metaGen: 書いている間にまた設定が変わったとき、書き終わりで未送信の印を消さないための番号
+    let metaGen = 0;
+    function markMeta() { if (!syncOn()) return; pend.meta = true; metaGen++; schedulePush(true); }
     function markAll() { if (!syncOn()) return; pend.all = true; schedulePush(true); }
     const pendingCount = () => pend.ids.size + (pend.meta ? 1 : 0) + (pend.all ? 1 : 0);
     function propValue(key, shown) {
@@ -1391,7 +1419,7 @@
       pushQueued = true;
       return runSync("書き込み", async () => {
         pushQueued = false;
-        const ids = Array.from(pend.ids), doMeta = pend.meta, doAll = pend.all;
+        const ids = Array.from(pend.ids), doMeta = pend.meta, doAll = pend.all, gen = metaGen;
         const shown = shownIds();
         try {
           const at = Date.now();
@@ -1426,7 +1454,7 @@
           const wrote = make();
           // 書けた分を未送信から外す(書いているあいだに付いた既読は残す)
           ids.forEach(id => { const c = s.state.read[id], o = ops[id]; if (!o || !c || (c.t === o.t && c.v === o.v)) pend.ids.delete(id); });
-          if (doMeta) pend.meta = false;
+          if (doMeta && gen === metaGen) pend.meta = false;   // 書いている間に変わった設定は、次の書き込みで送る
           if (doAll) pend.all = false;
           // 別の PC の書き込みを、ここで合わせて取り込む
           if (other && other.pc !== myPc && (other.at || 0) > (syncInfo.seenAt || 0)) {
@@ -1751,6 +1779,19 @@
   .card.viewing { outline: 2px solid var(--accent); outline-offset: -2px; }
   .cat-tabs { flex-basis: 100%; display: flex; align-items: flex-end; gap: 8px; margin: 2px -12px -10px; padding: 0 12px; border-top: 1px solid var(--line-soft, var(--line)); min-width: 0; }
   .cat-tabs[hidden] { display: none; }
+  .home-links { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: -2px; min-width: 0; }
+  .home-links[hidden] { display: none; }
+  .home-link { display: inline-flex; align-items: center; gap: 5px; max-width: 220px; font-size: 12px; line-height: 1.4; color: var(--text-sub); text-decoration: none; padding: 3px 9px 3px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); white-space: nowrap; }
+  .home-link span { overflow: hidden; text-overflow: ellipsis; }
+  .home-link svg { width: 12px; height: 12px; flex-shrink: 0; color: var(--text-faint); }
+  .home-link:hover { color: var(--accent); border-color: var(--accent); }
+  .home-link:hover svg { color: var(--accent); }
+  .home-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .link-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .link-row .text.l-text { flex: 0 1 180px; min-width: 120px; }
+  .link-row .text.l-url { flex: 1; min-width: 200px; }
+  .link-row .ord { display: flex; gap: 2px; }
+  .link-list { display: flex; flex-direction: column; gap: 6px; }
   .tab-list { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: thin; flex: 1; min-width: 0; }
   .cat-tab { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; color: var(--text-sub); font: inherit; font-size: 13px; padding: 9px 12px 8px; white-space: nowrap; cursor: pointer; position: relative; border-radius: var(--r-sm, 6px) var(--r-sm, 6px) 0 0; }
   .cat-tab:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
@@ -2569,6 +2610,7 @@
         <span class="save-err" data-sum="err"></span>
         <span class="stamp" data-sum="stamp"></span>
         <button type="button" class="mark all" data-act="refresh-all" title="すべて更新(新しい更新を取得)" aria-label="すべて更新">${REFRESH_SVG}</button>
+        <nav class="home-links" data-sum="links" aria-label="リンク" hidden></nav>
         <div class="cat-tabs" data-sum="tabs" hidden></div>
       </div>
       <div class="bar-spacer" hidden></div>
@@ -2618,6 +2660,18 @@
       try { localStorage.setItem(TAB_KEY, id); } catch (e) { /* 使えない環境 */ }
       store.focusRow = id;
       render();
+    }
+    // 検索バーの下のリンク。内容が変わったときだけ描き直す(フォーカスを失わないように)
+    let linksSig = null;
+    function renderLinks() {
+      const el = barEl.querySelector('[data-sum="links"]');
+      if (!el) return;
+      const list = store.ready ? (store.state.links || []) : [];
+      const sig = JSON.stringify(list);
+      if (sig === linksSig) return;
+      linksSig = sig;
+      el.innerHTML = list.map(l => `<a class="home-link" href="${esc(l.url)}" target="_blank" rel="noopener" title="${esc(l.text ? l.text + "\n" + l.url : l.url)}">${LINK_SVG}<span>${esc(l.text || l.url)}</span></a>`).join("");
+      el.hidden = !list.length;
     }
     function renderTabs() {
       const el = barEl.querySelector('[data-sum="tabs"]');
@@ -2906,6 +2960,7 @@
       if (stamp) stamp.title = store.sync.pending ? `同期ページに未送信: ${store.sync.pending} 個` : "";
       if (stamp && store.syncing) stamp.textContent = store.sync.job === "書き込み" ? "同期中(書き込み)…" : "同期中…";
       else if (stamp && store.fetchedAt) stamp.textContent = `${store.fetchedAt.getHours()}:${String(store.fetchedAt.getMinutes()).padStart(2, "0")} 更新`;
+      renderLinks();
       renderTabs();
       rowsOf(store.state).forEach(row => {
         const id = row.cat ? row.cat.id : "__loose__";
@@ -3698,7 +3753,28 @@
       const fmtAt = t => { if (!t) return "まだ"; const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
       const cur = store.state.display.height;
       const curW = store.state.display.width;
+      const links = store.state.links || [];
+      const linkRows = links.map((l, i) => `
+          <div class="link-row">
+            <input class="text l-text" data-link-text="${esc(l.id)}" value="${esc(l.text)}" placeholder="表示名" aria-label="リンクの表示名">
+            <input class="text l-url" data-link-url="${esc(l.id)}" value="${esc(l.url)}" placeholder="https://… または /display/…" aria-label="リンクの URL">
+            <span class="ord">
+              <button type="button" class="icon-btn" data-act="link-up" data-id="${esc(l.id)}" ${i === 0 ? "disabled" : ""} aria-label="前へ">↑</button>
+              <button type="button" class="icon-btn" data-act="link-down" data-id="${esc(l.id)}" ${i === links.length - 1 ? "disabled" : ""} aria-label="後ろへ">↓</button>
+            </span>
+            <button type="button" class="danger" data-act="link-delete" data-id="${esc(l.id)}">削除</button>
+          </div>`).join("");
       return `
+        <div class="field">
+          <span class="lab">リンク</span>
+          <div class="link-list">${linkRows || `<div class="cat-empty">まだリンクがありません。下から追加してください。</div>`}</div>
+          <div class="link-row">
+            <input id="cfr-link-text" class="text l-text" placeholder="表示名(例: ホーム)" aria-label="追加するリンクの表示名">
+            <input id="cfr-link-url" class="text l-url" placeholder="URL(https://… または /display/…)" aria-label="追加するリンクの URL">
+            <button type="button" class="primary" data-act="link-add" ${links.length >= LINKS_MAX ? "disabled" : ""}>追加</button>
+          </div>
+          <span class="help">タイムラインの検索バーの下に並べるリンクです(新しいタブで開きます)。表示名が空なら URL を出します。URL は http(s):// で始まるものか、/ で始まる Confluence 内のパスを使えます。変更は入力欄から離れると保存され、ほかの PC にも同期されます。</span>
+        </div>
         <div class="field">
           <span class="lab">グループの高さ</span>
           <div class="chips" role="group" aria-label="グループの高さ">
@@ -3918,6 +3994,31 @@
         toast(`グループの高さを「${heightLabel(v)}」にしました`);
         return;
       }
+      if (act.indexOf("link-") === 0) {
+        const links = (store.state.links || []).slice();
+        const id = btn.dataset.id, i = links.findIndex(l => l.id === id);
+        if (act === "link-add") {
+          const tIn = wrap.querySelector("#cfr-link-text"), uIn = wrap.querySelector("#cfr-link-url");
+          const url = safeUrl(uIn.value);
+          if (!url) { toast("URL は http(s):// か / で始めてください"); uIn.focus({ preventScroll: true }); return; }
+          const text = tIn.value.trim();
+          store.setLinks(links.concat({ id: "l" + Math.random().toString(36).slice(2, 9), text, url }));
+          toast(`リンク「${text || url}」を追加しました`);
+          setTimeout(() => { const n = wrap.querySelector("#cfr-link-text"); if (n) n.focus({ preventScroll: true }); }, 0);
+        } else if (act === "link-up" || act === "link-down") {
+          const j = act === "link-up" ? i - 1 : i + 1;
+          if (i < 0 || j < 0 || j >= links.length) return;
+          const tmp = links[i]; links[i] = links[j]; links[j] = tmp;
+          store.setLinks(links);
+        } else if (act === "link-delete" && i >= 0) {
+          const removed = links[i];
+          store.setLinks(links.filter(l => l.id !== id));
+          toast(`リンク「${removed.text || removed.url}」を削除しました`, () => {
+            const cur = (store.state.links || []).slice(); cur.splice(i, 0, removed); store.setLinks(cur);
+          });
+        }
+        return;
+      }
       if (act.indexOf("cat-") === 0) {
         const cats = store.state.categories;
         const id = btn.dataset.id;
@@ -4039,6 +4140,8 @@
       if (e.key === "Enter" && e.target.id === "cfr-l-custom") { e.preventDefault(); wrap.querySelector('[data-act="l-custom"]').click(); }
       if (e.key === "Enter" && e.target.id === "cfr-m-custom") { e.preventDefault(); wrap.querySelector('[data-act="m-custom"]').click(); }
       if (e.key === "Enter" && e.target.id === "cfr-w-custom") { e.preventDefault(); wrap.querySelector('[data-act="w-custom"]').click(); }
+      if (e.key === "Enter" && (e.target.id === "cfr-link-text" || e.target.id === "cfr-link-url")) { e.preventDefault(); wrap.querySelector('[data-act="link-add"]').click(); }
+      if (e.key === "Enter" && (e.target.dataset.linkText || e.target.dataset.linkUrl)) { e.preventDefault(); e.target.blur(); }
       if (e.key === "Enter" && e.target.id === "cfr-cat-new") { e.preventDefault(); wrap.querySelector('[data-act="cat-add"]').click(); }
       if (e.key === "Enter" && e.target.dataset.catName) { e.preventDefault(); e.target.blur(); }
 
@@ -4071,6 +4174,20 @@
       if (draft && e.target.dataset.act === "match") { draft.match = e.target.value; touch(); }
       if (draft && e.target.dataset.act === "lmatch") { draft.labelMatch = e.target.value; touch(); }
       if (draft && e.target.dataset.field === "category") { draft.categoryId = e.target.value || null; touch(); }
+      if (e.target.dataset.linkText || e.target.dataset.linkUrl) {
+        const isUrl = !!e.target.dataset.linkUrl, id = e.target.dataset.linkUrl || e.target.dataset.linkText;
+        const links = store.state.links || [], l = links.find(x => x.id === id);
+        if (!l) return;
+        if (isUrl) {
+          const url = safeUrl(e.target.value);
+          if (!url) { e.target.value = l.url; toast("URL は http(s):// か / で始めてください"); return; }
+          if (url !== l.url) { store.setLinks(links.map(x => x.id === id ? Object.assign({}, x, { url }) : x)); toast("リンクの URL を変更しました"); }
+        } else {
+          const text = e.target.value.trim();
+          if (text !== l.text) { store.setLinks(links.map(x => x.id === id ? Object.assign({}, x, { text }) : x)); toast("リンクの表示名を変更しました"); }
+        }
+        return;
+      }
       if (e.target.dataset.catName) {
         const id = e.target.dataset.catName, name = e.target.value.trim();
         const c = store.state.categories.find(x => x.id === id);
