@@ -1,6 +1,6 @@
 # Confluence Feed Reader — 開発用プロンプト
 
-このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.24.0**。
+このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.24.1**。
 
 ---
 
@@ -141,7 +141,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
 - **スクロール**: 列の上では縦は列の中だけ。列がスクロールしないときはページへ。横は大カテゴリの行を動かす。列スクロール中はカードのホバーを止める(`.col.scrolling`)
 - **小窓**: カードを押すと `openInViewer`(既読にする)。「新しいタブで開く」は押した時点で表示中のページ(`shownUrl`。中のリンクをたどった先)を開く。小窓で表示中のカードは未読の表示でも残し、別のページに移るか閉じると消える。小窓の中では Confluence のショートカットを止め、J/K/B/Esc を小窓の操作にする
 - **更新のカードの変更点**(別の画面は作らない。利用者の指示でカテゴリ表示に組み込んだ): `store.isUpdated(p)` のカードだけ(`cardDiffHtml`)。比べる版は `cardBase`(前に読んだ版→今の版)、結果は `diffCache`(`ページID:比べる版:今の版`)。
-  - 本文は `source.getBody(id, version)`(`?expand=body.storage,version` と `status=historical&version=N`、だめなら experimental の版 API)と `versionNotes`(版のメモ。カードの一番上に `.cd-note`)。`histSlot(fn, true)` で履歴の確認より先に通す
+  - 本文は `source.getBody(id, version)`(`?expand=body.storage,version` と `status=historical&version=N`、だめなら experimental の版 API)。保存時の「変更内容」メモ(版の履歴)は出さない(利用者の指示で外した)。`histSlot(fn, true)` で履歴の確認より先に通す
   - 差分は `DIFF`(AI なし): `units` でストレージ形式を見出しの道筋つきの単位(文・見出し・表の行・画像・コード)に分け、`seq`(LCS)で比べ、同じ場所の消えた文と増えた文を `similar` で組にして書き換え(`inline` で語の単位の差。ほぼ全部変わったら `split`)。検証用に `CFR.diff`
   - 見えてきたカードから読む(`observeCardDiffs`。`updateSummaries` と `showMore` から呼ぶ)、終わったら `patchCardDiffs` でそのページのカードの `.cd` だけ差し替え。「ほか n 件」は `cardExpanded`。`display.cardDiff === false` で出さない
 - **ファビコン**: `updateSummaries` のたびに未読の有無で点の色を変える(`setFavicon`)

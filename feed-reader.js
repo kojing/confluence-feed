@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.24.0
+ * Confluence Feed Reader  v2.24.1
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.24.0";
+  CFR.version = "2.24.1";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -660,15 +660,6 @@
         return { html: (c.body && c.body.storage && c.body.storage.value) || "", version, message: d.message || "" };
       }
     }
-    // from より後ろ〜to までの版に付いた「変更内容」のメモ(新しい順)
-    async function versionNotes(id, from, to) {
-      try {
-        const d = await histSlot(() => versionsPage0(id, 0), true);
-        return (d.results || []).filter(v => v.number > (from || 0) && v.number <= to && v.message && String(v.message).trim())
-          .sort((a, b) => b.number - a.number).map(v => ({ number: v.number, message: String(v.message).trim(), by: v.by ? (v.by.displayName || userOf(v.by)) : "" }));
-      } catch (e) { return []; }
-    }
-
     async function search(cql, limit) {
       const d = await api(`/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=${limit}&expand=space,version,metadata.labels`);
       const linkBase = (d._links && d._links.base) || (location.origin + base);
@@ -680,7 +671,6 @@
       get historyOff() { return historyOff; },
       checkEdit,
       getBody: (id, version) => histSlot(() => getBody0(id, version), true),   // 履歴と同じく同時2本まで
-      versionNotes,
       async getUser() {
         const d = await api("/rest/api/user/current");
         return { username: d.username, displayName: d.displayName || d.username };
@@ -2201,9 +2191,6 @@
   .cd-line.add { color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
   .cd-line .dg-tag { font-size: 9.5px; line-height: 14px; margin-right: 4px; }
   .cd-msg { color: var(--text-faint); font-size: 11px; }
-  .cd-note { display: block; padding: 2px 7px; color: var(--text-sub); border-left: 2px solid var(--accent); overflow-wrap: anywhere; }
-  .card .cd:not(.open) .cd-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .cd-note .dg-tag { font-size: 9.5px; line-height: 14px; margin-right: 4px; }
   .cd-more { position: relative; z-index: 1; align-self: flex-start; font: inherit; font-size: 11px; color: var(--accent); background: transparent; border: none; padding: 1px 0; cursor: pointer; }
   .cd-more:hover { text-decoration: underline; }
   .card .prio { display: block; width: fit-content; margin: 0 0 5px; font-size: 10.5px; font-weight: 700; line-height: 1; padding: 4px 8px; border-radius: 999px; color: var(--danger, #d93025); background: color-mix(in srgb, var(--danger, #d93025) 14%, transparent); }
@@ -3241,7 +3228,7 @@
     }
     // 小窓で開いたページは既読にする。前に表示していたページは、未読の表示からここで消える
     // ---- 本文の変更点(更新のカードに出す) ----
-    const diffCache = new Map();   // "ページID:比べる版:今の版" -> { state, res, notes, error }
+    const diffCache = new Map();   // "ページID:比べる版:今の版" -> { state, res, error }
     const dgKey = (p, b) => `${p.id}:${b.from}:${b.to}`;
     // 更新のカード(前に読んだあとで版が上がったページ)と比べる版: 前に読んだ版 → 今の版
     const cardBase = p => { const r = store.state.read[p.id]; return r && r.v > 0 && r.v < p.version ? { from: r.v, to: p.version } : null; };
@@ -3252,9 +3239,8 @@
       try {
         const [cur, old] = await Promise.all([store.source.getBody(p.id), b.from ? store.source.getBody(p.id, b.from) : Promise.resolve(null)]);
         const res = DIFF.compare(old ? old.html : null, cur.html);
-        let notes = b.from && store.source.versionNotes ? await store.source.versionNotes(p.id, b.from, b.to) : [];
-        if (!notes.length && cur.message) notes = [{ number: b.to, message: cur.message, by: "" }];
-        diffCache.set(key, { state: "done", res, notes });
+        // 保存時の「変更内容」メモ(版の履歴)は出さない(利用者の指示)。本文の差分だけを見せる
+        diffCache.set(key, { state: "done", res });
       } catch (e) {
         diffCache.set(key, { state: "error", error: e.message || String(e) });
       }
@@ -3280,20 +3266,17 @@
       if (e.state === "error") return `<span class="cd-msg">変更点を読めませんでした</span>`;
       const r = e.res;
       const open = cardExpanded.has(p.id);
-      // 保存時に書かれた「変更内容」のメモ(ふだんは最新の1件、広げたら3件まで)
-      const notes = (e.notes || []).slice(0, open ? 3 : 1).map(n => `<span class="cd-note"><span class="dg-tag">メモ v${n.number}</span>${esc(n.message)}</span>`).join("");
-      if (!r.count) return notes + `<span class="cd-msg">文章の変更はありません(書式などの変更)</span>`;
+      if (!r.count) return `<span class="cd-msg">文章の変更はありません(書式などの変更)</span>`;
       const all = r.groups.flatMap(g => g.items);
       const shown = open ? all : all.slice(0, 1);
-      let html = notes, lastPath = null;
+      let html = "", lastPath = null;
       shown.forEach(c => {
         const path = c.path.length ? c.path[c.path.length - 1] : "";   // 列は狭いので見出しは最後の1段だけ
         if (path && path !== lastPath) html += `<span class="cd-path">${esc(path)}</span>`;
         lastPath = path;
         html += cdLine(c);
       });
-      const moreNotes = (e.notes || []).length > 1;
-      if (all.length > 1 || moreNotes) html += `<button type="button" class="cd-more" data-act="cd-more" data-page="${esc(p.id)}">${open ? "たたむ" : all.length > 1 ? `ほか ${all.length - 1} 件` : "メモをすべて見る"}</button>`;
+      if (all.length > 1) html += `<button type="button" class="cd-more" data-act="cd-more" data-page="${esc(p.id)}">${open ? "たたむ" : `ほか ${all.length - 1} 件`}</button>`;
       return html;
     }
     function cardDiffHtml(p) {
