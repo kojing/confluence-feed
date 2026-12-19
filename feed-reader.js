@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.22.0
+ * Confluence Feed Reader  v2.23.0
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.22.0";
+  CFR.version = "2.23.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -2188,43 +2188,7 @@
   .home-links { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: -2px; min-width: 0; }
   .home-links[hidden] { display: none; }
   .card .meta.by { margin-top: 2px; color: var(--accent); }
-  /* ---- 変更点の一覧 ---- */
-  .digest { padding: 12px 16px 24px; outline: none; }
-  .digest[hidden], .rows[hidden] { display: none; }
-  .dg-top { display: flex; align-items: center; gap: 10px; max-width: 960px; margin: 2px auto 12px; font-size: 12.5px; color: var(--text-sub); }
-  .dg-top b { font-size: 15px; color: var(--text); }
-  .dg-top .spacer { flex: 1; }
-  .ghost-btn { font: inherit; font-size: 12px; color: var(--text-sub); background: transparent; border: 1px solid var(--line); border-radius: var(--r-sm, 6px); padding: 4px 10px; cursor: pointer; }
-  .ghost-btn:hover { color: var(--text); border-color: var(--text-faint); }
-  .dg-list { display: flex; flex-direction: column; gap: 12px; max-width: 960px; margin: 0 auto; }
-  .dg-item { position: relative; border: 1px solid var(--line); border-radius: var(--r-md, 8px); background: var(--surface); padding: 14px 18px 12px; }
-  .dg-item.read { opacity: .55; }
-  .dg-item.viewing { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .dg-head { display: flex; align-items: center; gap: 8px; min-height: 26px; }
-  .dg-head .prio { margin: 0; }
-  .dg-time { margin-left: auto; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
-  .dg-head .mark { position: static; }
-  .dg-title { display: block; margin: 6px 0 3px; font-size: 16px; font-weight: 700; line-height: 1.45; color: var(--text); text-decoration: none; }
-  .dg-title:hover { color: var(--accent); text-decoration: underline; }
-  .dg-title mark, .dg-sub mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
-  .dg-sub { font-size: 11.5px; color: var(--text-sub); }
-  .dg-body { margin-top: 6px; }
-  .dg-path { margin: 12px 0 6px; font-size: 12.5px; color: var(--text-sub); }
-  .dg-line { margin: 6px 0; padding: 8px 12px; border-radius: 8px; font-size: 13.5px; line-height: 1.65; overflow-wrap: anywhere; }
-  .dg-line.del { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
-  .dg-line.del s { text-decoration-thickness: 1.5px; }
-  .dg-line.add { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, transparent); }
-  .dg-line.mod { color: var(--text); background: var(--surface-2); }
-  .dg-line.mod del { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); text-decoration: line-through; text-decoration-thickness: 1.5px; border-radius: 3px; padding: 0 2px; }
-  .dg-line.mod ins { color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent); text-decoration: none; font-weight: 700; border-radius: 3px; padding: 0 2px; }
-  .dg-line.new { color: var(--text-sub); background: var(--surface-2); }
   .dg-tag { display: inline-block; margin-right: 6px; padding: 0 5px; font-size: 10px; font-weight: 700; line-height: 16px; border: 1px solid currentColor; border-radius: 4px; opacity: .75; vertical-align: 1px; }
-  .dg-note { margin-top: 8px; padding: 6px 10px; font-size: 12.5px; color: var(--text); border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); border-radius: 0 6px 6px 0; }
-  .dg-note-by { margin-left: 8px; font-size: 11px; color: var(--text-faint); }
-  .dg-msg { display: flex; align-items: center; gap: 8px; margin: 8px 0 2px; font-size: 12.5px; color: var(--text-sub); }
-  .dg-msg.err { color: var(--danger); }
-  .dg-msg .spin { width: 12px; height: 12px; }
-  .link-btn { font: inherit; color: var(--accent); background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline; }
   /* 更新のカードの変更点(列は狭いので小さく。押せる部分はカード全体のリンクより上に出す) */
   .card .cd { margin-top: 5px; display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; line-height: 1.5; }
   .cd-path { font-size: 10.5px; color: var(--text-faint); margin-top: 1px; }
@@ -2237,11 +2201,11 @@
   .cd-line.add { color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
   .cd-line .dg-tag { font-size: 9.5px; line-height: 14px; margin-right: 4px; }
   .cd-msg { color: var(--text-faint); font-size: 11px; }
+  .cd-note { display: block; padding: 2px 7px; color: var(--text-sub); border-left: 2px solid var(--accent); overflow-wrap: anywhere; }
+  .card .cd:not(.open) .cd-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cd-note .dg-tag { font-size: 9.5px; line-height: 14px; margin-right: 4px; }
   .cd-more { position: relative; z-index: 1; align-self: flex-start; font: inherit; font-size: 11px; color: var(--accent); background: transparent; border: none; padding: 1px 0; cursor: pointer; }
   .cd-more:hover { text-decoration: underline; }
-  .dg-outline { margin: 6px 0; font-size: 12.5px; line-height: 1.7; color: var(--text-sub); }
-  .dg-more { margin-top: 4px; font: inherit; font-size: 12px; color: var(--accent); background: transparent; border: none; padding: 4px 0; cursor: pointer; }
-  .dg-more:hover { text-decoration: underline; }
   .card .prio { display: block; width: fit-content; margin: 0 0 5px; font-size: 10.5px; font-weight: 700; line-height: 1; padding: 4px 8px; border-radius: 999px; color: var(--danger, #d93025); background: color-mix(in srgb, var(--danger, #d93025) 14%, transparent); }
   .imp-chip { display: inline-flex; align-items: center; gap: 4px; padding-right: 4px; cursor: default; }
   .imp-x { border: none; background: transparent; color: var(--text-faint); font-size: 14px; line-height: 1; padding: 0 4px; border-radius: 50%; cursor: pointer; }
@@ -3083,10 +3047,6 @@
           <svg class="eye-off" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5l11 11M6.6 3.7A6.6 6.6 0 0 1 8 3.5c4.1 0 6.5 4.5 6.5 4.5a11 11 0 0 1-1.9 2.4M4.2 4.9A11 11 0 0 0 1.5 8s2.4 4.5 6.5 4.5c1 0 1.9-.3 2.7-.7M6.6 6.6a2 2 0 0 0 2.8 2.8"/></svg>
           <span>既読のグループを隠す</span>
         </button>
-        <button type="button" class="hide-empty digest-btn" data-act="digest" aria-pressed="false" title="未読のページの変更点を一覧で見る">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h10M3 8h6M3 12.5h8"/><path d="M12 7l2 2-2 2"/></svg>
-          <span>変更点</span>
-        </button>
         <span class="hits" data-sum="hits" aria-live="polite"></span>
         <span class="spacer"></span>
         <span class="save-err" data-sum="err"></span>
@@ -3096,12 +3056,10 @@
         <div class="cat-tabs" data-sum="tabs" hidden></div>
       </div>
       <div class="bar-spacer" hidden></div>
-      <div class="rows" tabindex="-1"></div>
-      <div class="digest" tabindex="-1" hidden aria-label="変更点"></div>`;
+      <div class="rows" tabindex="-1"></div>`;
     const barEl = boardEl.querySelector(".bar");
     const barSpacer = boardEl.querySelector(".bar-spacer");
     const rowsEl = boardEl.querySelector(".rows");
-    const digestEl = boardEl.querySelector(".digest");
     const searchIn = barEl.querySelector(".search-in");
     const searchClear = barEl.querySelector(".search-clear");
     const toast = makeToast(root);
@@ -3141,7 +3099,6 @@
     }
     function selectRow(id) {
       activeRow = id; tabsChosen = true;
-      digestKeep.clear();
       store.focusRow = id;
       render();
     }
@@ -3223,10 +3180,9 @@
         markRead: p => store.markRead([p]),
         markUnread: p => store.markUnread([p]),
         neighbors: id => {
-          // 変更点の一覧から開いたときは、一覧の並び順で前後に移る
           const t = store.state.timelines.find(x => x.id === viewingTl);
-          if (!digestOpen && !t) return { prev: null, next: null, index: -1, total: 0 };
-          const list = digestOpen ? digestPages().map(x => x.p) : colList(t).list;
+          if (!t) return { prev: null, next: null, index: -1, total: 0 };
+          const list = colList(t).list;
           const i = list.findIndex(x => x.id === id);
           return { prev: i > 0 ? list[i - 1] : null, next: i < 0 ? (list[0] || null) : (list[i + 1] || null), index: i, total: list.length };
         },
@@ -3235,7 +3191,7 @@
           const prev = viewingId; viewingId = null;
           if (prev) schedule("read", [prev]);
           // フォーカスをタイムラインに戻す(キー操作が Confluence のショートカットに渡らないように)
-          try { (digestOpen ? digestEl : rowsEl).focus({ preventScroll: true }); } catch (e) { /* 無視 */ }
+          try { rowsEl.focus({ preventScroll: true }); } catch (e) { /* 無視 */ }
         },
         toast: m => toast(m)
       });
@@ -3243,60 +3199,24 @@
       return viewerObj;
     }
     // 小窓で開いたページは既読にする。前に表示していたページは、未読の表示からここで消える
-    // ---- 変更点の一覧 ----
-    // 開いているタブ(タブがなければ全部)の未読ページを、重要な更新者のものから順に並べ、本文の変更点を見せる
-    let digestOpen = false;
-    const digestCache = new Map();     // "ページID:比べる版:今の版" -> { state, res, notes, error }
-    const digestBase = new Map();      // ページID -> { from, to, label }(開いている間は固定。既読にしても比べる相手を変えない)
-    const digestKeep = new Set();      // 開いている間に既読にしたページも残す
-    const digestExpanded = new Set();
-    const DG_FIRST = 3;                // はじめに見せる変更の数
-    let digestIO = null;
-    function setDigest(on) {
-      digestOpen = on; digestDirty = false;
-      if (!on) { digestKeep.clear(); digestBase.clear(); digestExpanded.clear(); }
-      render();
-      (on ? digestEl : rowsEl).focus({ preventScroll: true });
-    }
-    function digestPages() {
-      const row = tabMode() ? currentRow(rowsOf(store.state)) : null;
-      const tls = row ? row.tls : store.state.timelines;
-      const map = new Map();
-      tls.forEach(t => (store.cache[t.id] || []).forEach(p => {
-        if (map.has(p.id) || !matches(p)) return;
-        if (!store.isUnread(p) && !digestKeep.has(p.id)) return;
-        digestKeep.add(p.id);
-        map.set(p.id, { p, tl: t.id });
-      }));
-      return Array.from(map.values()).sort((a, b) => (store.isImportant(b.p) - store.isImportant(a.p)) || (timeOf(b.p) - timeOf(a.p)));
-    }
-    function baseOf(p) {
-      const b = digestBase.get(p.id);
-      if (b && b.to === p.version) return b;
-      const r = store.state.read[p.id];
-      const nb = r && r.v > 0 && r.v < p.version ? { from: r.v, to: p.version, label: `前に読んだ v${r.v} から` }
-        : p.version > 1 ? { from: p.version - 1, to: p.version, label: "前の版から(まだ読んでいないページ)" }
-        : { from: null, to: p.version, label: "新しいページ" };
-      digestBase.set(p.id, nb);
-      return nb;
-    }
+    // ---- 本文の変更点(更新のカードに出す) ----
+    const diffCache = new Map();   // "ページID:比べる版:今の版" -> { state, res, notes, error }
     const dgKey = (p, b) => `${p.id}:${b.from}:${b.to}`;
-    // 更新のカード(前に読んだあとで版が上がったページ)と比べる版。変更点の一覧の「前に読んだ版から」と同じ答えを使い回す
+    // 更新のカード(前に読んだあとで版が上がったページ)と比べる版: 前に読んだ版 → 今の版
     const cardBase = p => { const r = store.state.read[p.id]; return r && r.v > 0 && r.v < p.version ? { from: r.v, to: p.version } : null; };
     async function loadDiff(p, base) {
-      const b = base || baseOf(p), key = dgKey(p, b);
-      if (digestCache.has(key) || !store.source.getBody) return;
-      digestCache.set(key, { state: "loading" });
+      const b = base, key = dgKey(p, b);
+      if (diffCache.has(key) || !store.source.getBody) return;
+      diffCache.set(key, { state: "loading" });
       try {
         const [cur, old] = await Promise.all([store.source.getBody(p.id), b.from ? store.source.getBody(p.id, b.from) : Promise.resolve(null)]);
         const res = DIFF.compare(old ? old.html : null, cur.html);
         let notes = b.from && store.source.versionNotes ? await store.source.versionNotes(p.id, b.from, b.to) : [];
         if (!notes.length && cur.message) notes = [{ number: b.to, message: cur.message, by: "" }];
-        digestCache.set(key, { state: "done", res, notes });
+        diffCache.set(key, { state: "done", res, notes });
       } catch (e) {
-        digestCache.set(key, { state: "error", error: e.message || String(e) });
+        diffCache.set(key, { state: "error", error: e.message || String(e) });
       }
-      if (digestOpen) patchDigestItem(p.id);
       patchCardDiffs(p.id);
     }
     // ---- 更新のカードの変更点 ----
@@ -3314,27 +3234,30 @@
     // カードの中の変更点(最初の1件。「ほか n 件」で全部)
     function cardDiffInner(p) {
       const b = cardBase(p);
-      const e = b && digestCache.get(dgKey(p, b));
+      const e = b && diffCache.get(dgKey(p, b));
       if (!e || e.state === "loading") return `<span class="cd-msg">変更点を読み込んでいます…</span>`;
       if (e.state === "error") return `<span class="cd-msg">変更点を読めませんでした</span>`;
       const r = e.res;
-      if (!r.count) return `<span class="cd-msg">文章の変更はありません(書式などの変更)</span>`;
-      const all = r.groups.flatMap(g => g.items);
       const open = cardExpanded.has(p.id);
+      // 保存時に書かれた「変更内容」のメモ(ふだんは最新の1件、広げたら3件まで)
+      const notes = (e.notes || []).slice(0, open ? 3 : 1).map(n => `<span class="cd-note"><span class="dg-tag">メモ v${n.number}</span>${esc(n.message)}</span>`).join("");
+      if (!r.count) return notes + `<span class="cd-msg">文章の変更はありません(書式などの変更)</span>`;
+      const all = r.groups.flatMap(g => g.items);
       const shown = open ? all : all.slice(0, 1);
-      let html = "", lastPath = null;
+      let html = notes, lastPath = null;
       shown.forEach(c => {
         const path = c.path.length ? c.path[c.path.length - 1] : "";   // 列は狭いので見出しは最後の1段だけ
         if (path && path !== lastPath) html += `<span class="cd-path">${esc(path)}</span>`;
         lastPath = path;
         html += cdLine(c);
       });
-      if (all.length > 1) html += `<button type="button" class="cd-more" data-act="cd-more" data-page="${esc(p.id)}">${open ? "たたむ" : `ほか ${all.length - 1} 件`}</button>`;
+      const moreNotes = (e.notes || []).length > 1;
+      if (all.length > 1 || moreNotes) html += `<button type="button" class="cd-more" data-act="cd-more" data-page="${esc(p.id)}">${open ? "たたむ" : all.length > 1 ? `ほか ${all.length - 1} 件` : "メモをすべて見る"}</button>`;
       return html;
     }
     function cardDiffHtml(p) {
       if (!cardDiffOn() || p.kind === "comment" || !store.isUpdated(p) || !cardBase(p)) return "";
-      const e = digestCache.get(dgKey(p, cardBase(p)));
+      const e = diffCache.get(dgKey(p, cardBase(p)));
       return `<div class="cd ${cardExpanded.has(p.id) ? "open" : ""}" ${e ? "" : `data-dneed="1"`}>${cardDiffInner(p)}</div>`;
     }
     // 読み終えたページのカード(同じページが複数の列にあればすべて)の変更点だけを差し替える
@@ -3364,97 +3287,6 @@
       }), { rootMargin: "120px 0px" });
       need.forEach(n => cardIO.observe(n));
     }
-    // 読み終えた項目だけを差し替える(一覧全体は描き直さない)
-    function patchDigestItem(id) {
-      const el = digestEl.querySelector(`.dg-item[data-id="${cssId(id)}"]`);
-      if (!el) return;
-      const x = digestPages().find(y => y.p.id === id);
-      if (!x) return;
-      const tmp = document.createElement("div");
-      tmp.innerHTML = dgItemHtml(x);
-      const fresh = tmp.firstElementChild;
-      const hadFocus = el.contains(shadow.activeElement);
-      el.replaceWith(fresh);
-      if (hadFocus) digestEl.focus({ preventScroll: true });
-    }
-    const hm = iso => { const d = new Date(iso), n = new Date(); const t = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === n.toDateString() ? t : `${d.getMonth() + 1}/${d.getDate()} ${t}`; };
-    const DG_TAG = { row: "表", h: "見出し", img: "画像", code: "コード" };
-    function dgLine(c, added) {
-      const tag = DG_TAG[c.k] ? `<span class="dg-tag">${DG_TAG[c.k]}</span>` : "";
-      if (c.k === "img") return `<div class="dg-line ${added ? "new" : c.type === "del" ? "del" : "add"}">${tag}${c.type === "del" ? "画像を削除" : "画像を追加"}: ${esc(c.type === "del" ? c.old : c.now)}</div>`;
-      if (c.type === "del") return `<div class="dg-line del">${tag}<s>${esc(c.old)}</s></div>`;
-      if (c.type === "add") return `<div class="dg-line ${added ? "new" : "add"}">${tag}${esc(c.now)}</div>`;
-      if (c.split) return `<div class="dg-line del">${tag}<s>${esc(c.old)}</s></div><div class="dg-line add">${tag}${esc(c.now)}</div>`;
-      return `<div class="dg-line mod">${tag}${c.segs.map(sg => sg.t === "=" ? esc(sg.s) : sg.t === "-" ? `<del>${esc(sg.s)}</del>` : `<ins>${esc(sg.s)}</ins>`).join("")}</div>`;
-    }
-    function dgBody(p, e) {
-      if (p.kind === "comment") return `<div class="dg-line new"><span class="dg-tag">コメント</span>${esc(p.excerpt || "")}</div>`;
-      if (!store.source.getBody) return `<div class="dg-msg">この環境では変更点を読めません</div>`;
-      if (!e || e.state === "loading") return `<div class="dg-msg"><span class="spin" aria-hidden="true"></span>変更点を読み込んでいます…</div>`;
-      if (e.state === "error") return `<div class="dg-msg err">変更点を読めませんでした: ${esc(e.error)} <button type="button" class="link-btn" data-act="dg-retry" data-key="${esc(dgKey(p, baseOf(p)))}">もう一度</button></div>`;
-      const r = e.res;
-      if (r.added) {
-        // 新しいページは全文が「追加」になるので、見出しの目次と書き出しだけを見せる
-        const all = r.groups.flatMap(g => g.items);
-        const hs = all.filter(c => c.k === "h").map(c => c.now), first = all.filter(c => c.k === "text").slice(0, 2);
-        return `<div class="dg-msg">新しいページです</div>${hs.length ? `<div class="dg-outline"><span class="dg-tag">見出し</span>${hs.slice(0, 10).map(esc).join(" ／ ")}${hs.length > 10 ? ` ほか ${hs.length - 10}` : ""}</div>` : ""}${first.map(c => dgLine(c, true)).join("")}`;
-      }
-      if (!r.count) return `<div class="dg-msg">本文の文章に変更はありません(書式・マクロの設定などの変更です)</div>`;
-      const open = digestExpanded.has(p.id);
-      let left = open ? Infinity : DG_FIRST, html = "", shown = 0;
-      for (const g of r.groups) {
-        if (left <= 0) break;
-        const items = g.items.slice(0, left);
-        left -= items.length; shown += items.length;
-        html += `${g.path.length ? `<div class="dg-path">${g.path.map(esc).join(" <span aria-hidden=\"true\">&gt;</span> ")}</div>` : ""}${items.map(c => dgLine(c, r.added)).join("")}`;
-      }
-      const rest = r.count - shown;
-      if (rest > 0) html += `<button type="button" class="dg-more" data-act="dg-more" data-page="${esc(p.id)}">ほか ${rest} 件の変更を表示</button>`;
-      else if (open && r.count > DG_FIRST) html += `<button type="button" class="dg-more" data-act="dg-more" data-page="${esc(p.id)}">たたむ</button>`;
-      return html;
-    }
-    function dgItemHtml({ p, tl }) {
-        const b = baseOf(p), e = digestCache.get(dgKey(p, b));
-        const unread = store.isUnread(p), imp = store.isImportant(p), title = store.titleOf(p);
-        const notes = e && e.notes && e.notes.length ? e.notes.slice(0, 3).map(n => `<div class="dg-note"><span class="dg-tag">変更メモ v${n.number}</span>${esc(n.message)}${n.by ? `<span class="dg-note-by">${esc(n.by)}</span>` : ""}</div>`).join("") : "";
-        return `
-        <article class="dg-item ${unread ? "" : "read"} ${p.id === viewingId ? "viewing" : ""}" data-id="${esc(p.id)}" data-tl="${esc(tl)}" ${!e && p.kind !== "comment" ? "data-need=\"1\"" : ""}>
-          <div class="dg-head">
-            ${imp ? `<span class="prio" title="重要な更新者が更新しました">優先度：高</span>` : ""}
-            <span class="dg-time">${esc(hm(p.updatedAt))} 更新</span>
-            ${unread
-              ? `<button type="button" class="mark" data-act="mark-read" data-page="${esc(p.id)}" title="開かずに既読にする" aria-label="「${esc(title)}」を開かずに既読にする">${CHECK_SVG}</button>`
-              : `<button type="button" class="mark undo" data-act="mark-unread" data-page="${esc(p.id)}" title="未読に戻す" aria-label="「${esc(title)}」を未読に戻す"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/></svg></button>`}
-          </div>
-          <a class="dg-title" href="${esc(p.url)}" target="_blank" rel="noopener" data-page="${esc(p.id)}">${highlight(title)}</a>
-          <div class="dg-sub">${esc(p.spaceKey || "")} ・ ${highlight(store.displayName(p.editor))}${p.by && p.by.username !== p.editor.username ? ` ・ ${esc(p.by.displayName || p.by.username)}も更新` : ""} ・ ${p.kind === "comment" ? "コメント" : `${esc(b.label)} ・ v${p.version}`}</div>
-          ${notes}
-          <div class="dg-body">${dgBody(p, e)}</div>
-        </article>`;
-    }
-    function renderDigest() {
-      const list = digestPages();
-      const row = tabMode() ? currentRow(rowsOf(store.state)) : null;
-      const scope = row ? (row.cat ? row.cat.name : "未分類") : "すべてのグループ";
-      const head = `<div class="dg-top"><b>変更点</b><span>${esc(scope)}の未読 ${list.filter(x => store.isUnread(x.p)).length} 件</span><span class="spacer"></span><button type="button" class="ghost-btn" data-act="digest">グループの表示に戻る</button></div>`;
-      if (!list.length) { digestEl.innerHTML = head + `<div class="all-hidden"><b>未読のページはありません</b></div>`; return; }
-      const items = list.slice(0, 150).map(dgItemHtml).join("");
-      digestEl.innerHTML = head + `<div class="dg-list">${items}</div>` + (list.length > 150 ? `<div class="dg-msg">ほか ${list.length - 150} 件は、既読にすると順に出ます</div>` : "");
-      // 見えてきた項目から本文を読む(全部を一度に読まない)
-      if (digestIO) digestIO.disconnect();
-      const need = digestEl.querySelectorAll(".dg-item[data-need]");
-      const byId = new Map(list.map(x => [x.p.id, x.p]));
-      if ("IntersectionObserver" in window) {
-        digestIO = new IntersectionObserver(ents => ents.forEach(en => {
-          if (!en.isIntersecting) return;
-          digestIO.unobserve(en.target);
-          const p = byId.get(en.target.dataset.id);
-          if (p) loadDiff(p);
-        }), { rootMargin: "300px 0px" });
-        need.forEach(n => digestIO.observe(n));
-      } else need.forEach(n => { const p = byId.get(n.dataset.id); if (p) loadDiff(p); });
-    }
-
     function openInViewer(p, tlId, isBack) {
       const prev = viewingId;
       viewingId = p.id;
@@ -3468,10 +3300,7 @@
         if (card) card.scrollIntoView({ block: "nearest", inline: "nearest" });
       });
     }
-    boardEl.addEventListener("keydown", e => {
-      if (viewingId && viewerObj) { viewerObj.onKey(e); return; }
-      if (digestOpen && e.key === "Escape" && !(e.target && e.target.matches && e.target.matches("input"))) { e.preventDefault(); setDigest(false); }
-    });
+    boardEl.addEventListener("keydown", e => { if (viewingId && viewerObj) viewerObj.onKey(e); });
     document.addEventListener("keydown", e => { if (viewingId && viewerObj && e.key === "Escape") viewerObj.onKey(e); });
 
     // ページ名の絞り込み(全グループ共通・保存しない)。空白区切りはすべて含むものだけ
@@ -3566,14 +3395,7 @@
     // 取得の進み具合はその列と集計だけを差し替える(全体を描き直さない)
     let pendingFull = false, raf = 0;
     const pendingCols = new Set();
-    let digestDirty = false;
     function schedule(why, id) {
-      // 変更点の一覧を開いている間は、既読と設定の変化だけで描き直す(裏の取得・確認では一覧を動かさない。読んでいる最中にちらつかないように)
-      if (digestOpen) {
-        if (why === "read" || why === "state") digestDirty = true;
-        if (!raf) raf = (window.requestAnimationFrame || setTimeout)(flushRender);
-        return;
-      }
       // 保存の完了はバーの「保存できませんでした」表示だけ更新する(タイムライン全体は描き直さない)
       if (why === "saved") { if (!raf) raf = (window.requestAnimationFrame || setTimeout)(flushRender); return; }
       if (why === "read" && Array.isArray(id)) {
@@ -3599,12 +3421,6 @@
     }
     function flushRender() {
       raf = 0;
-      if (digestOpen) {
-        pendingFull = false; pendingCols.clear();
-        if (digestDirty) { digestDirty = false; render(); } else updateSummaries();
-        if (viewerObj && viewingId) viewerObj.refresh();
-        return;
-      }
       if (pendingFull) { pendingFull = false; pendingCols.clear(); render(); return; }
       pendingCols.forEach(updateCol);
       pendingCols.clear();
@@ -3663,8 +3479,6 @@
       if (bar) bar.innerHTML = barSummary();
       const hits = boardEl.querySelector('[data-sum="hits"]');
       if (hits) hits.innerHTML = hitSummary();
-      const dg = barEl.querySelector('[data-act="digest"]');
-      if (dg) { dg.setAttribute("aria-pressed", String(digestOpen)); dg.title = digestOpen ? "グループの表示に戻る(Esc)" : "未読のページの変更点を一覧で見る"; }
       const he = barEl.querySelector('[data-act="hide-empty"]');
       if (he) {
         const on = hideEmpty();
@@ -3694,19 +3508,6 @@
       if (store.error) { barEl.hidden = true; rowsEl.innerHTML = `<div class="state-msg error">読み込みできませんでした: ${esc(store.error)}</div>`; return; }
       if (!store.ready) { barEl.hidden = true; rowsEl.innerHTML = `<div class="state-msg">読み込み中…</div>`; return; }
       barEl.hidden = false;
-      rowsEl.hidden = digestOpen; digestEl.hidden = !digestOpen;
-      if (digestOpen) {
-        const sc0 = scrollParent(host), top0 = sc0 ? sc0.scrollTop : 0;
-        const hadFocus0 = !!shadow.activeElement;
-        applyStateColors(root, store.state.display);
-        if (viewerObj && viewingId) viewerObj.refresh();
-        renderDigest();
-        // 押したボタンが描き直しで消えても、フォーカスをマクロの中に残す(Confluence のショートカットを動かさない)
-        if (hadFocus0 && !shadow.activeElement) digestEl.focus({ preventScroll: true });
-        updateSummaries();
-        if (sc0 && sc0.scrollTop !== top0) sc0.scrollTop = top0;
-        return;
-      }
 
       const tls = store.state.timelines;
       const rows = rowsOf(store.state);
@@ -3901,7 +3702,7 @@
         const plain = e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
         if (p && plain && useViewer()) {
           e.preventDefault();
-          const col = a.closest(".col") || a.closest(".dg-item");
+          const col = a.closest(".col");
           openInViewer(p, col && col.dataset.tl);
           return;
         }
@@ -3914,10 +3715,7 @@
       switch (btn.dataset.act) {
         case "refresh-all": store.fetchAll(); break;   // 差分だけ(全件の取り直しは6時間ごと・設定画面から)
         case "hide-empty": store.setDisplay({ hideEmpty: !hideEmpty() }); break;
-        case "digest": setDigest(!digestOpen); break;
         case "cd-more": { const id = btn.dataset.page; if (cardExpanded.has(id)) cardExpanded.delete(id); else cardExpanded.add(id); patchCardDiffs(id); break; }
-        case "dg-more": { const id = btn.dataset.page; if (digestExpanded.has(id)) digestExpanded.delete(id); else digestExpanded.add(id); render(); break; }
-        case "dg-retry": { const k = btn.dataset.key; digestCache.delete(k); render(); break; }
         case "more": if (tl) showMore(tl.id); break;
         case "search-clear": setQuery(""); searchIn.focus({ preventScroll: true }); break;
         case "mark-read":
