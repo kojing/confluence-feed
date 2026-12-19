@@ -1,6 +1,6 @@
 # Confluence Feed Reader — 開発用プロンプト
 
-このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.18.1**。
+このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.19.0**。
 
 ---
 
@@ -64,7 +64,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
 ```
 {
   categories: [{ id, name, collapsed }],
-  timelines:  [{ id, name, categoryId, spaces[], editors[], match:"last"|"any",
+  timelines:  [{ id, name, categoryId, spaces[], editors[], editorMode:"period"|"last",   // 以前の match は使わない(すべて period へ)
                  labels[], labelMatch:"any"|"all", color, includeComments,
                  view:"unread"|"new"|"updated"|"all", unreadOnly, editorNames{} }],
   read:       { "<pageId>": { v:<既読時の版。0 は未読に戻した記録>, t:<操作時刻ms> } },
@@ -85,7 +85,12 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
 ## 5. 取得
 
 - グループごとに CQL を作って `/rest/api/content/search` をページ送りで取得。`type = page`(と `includeComments` なら `type = comment`)、`lastmodified >= 期間`、`space in`、`contributor in`、`label`。**ブログ記事(blogpost)はまだ取っていない**
-- `match: "last"` は最終更新者で絞り直す(CQL の contributor は過去の編集者も含むため)
+- 編集者の判定(`editorMode`): CQL の `contributor` は過去の編集者も含むので、候補を集めるだけに使う
+  - `last`: 最終更新者で絞り直す
+  - `period`(既定): 最終更新者が一致すれば採用。違うページは版の履歴(`/rest/experimental/content/{id}/version`、だめなら `/rest/api/content/{id}/version`)で「期間内にその人の版があるか」を確かめる(`editInPeriod`)。見つかればカードに `p.by = { username, displayName, at }`
+  - 履歴の確認は取得の列を待たせない: `fetchTimeline` は覚えている答えだけ使い、残りを `unchecked` で返す → ストアの `queueChecks` が裏で順に確かめ(全体で同時2本・グループを順番に回す・開いているタブを先に)、当てはまったページを列に足す。残り数は `s.checking[tlId]`
+  - 答えは `ページID:版` ごとに覚え(`histMemo`)、控え(IndexedDB `lists` の groups[mk].hist と by)にも残す。版が変わらなければ読み直さない
+  - 履歴 API が 404/403 なら `source.historyOff` で最後に更新した人だけに戻す
 - 取得キュー: 同時 `concurrency`(既定3)。列ごとに `queued → loading → done/error`。`emit("status"|"progress"|"pages", tlId)`
 - **控えと差分取得**: 結果は IndexedDB の `lists` に控え、次に開いたときは控えを先に表示。差分取得は「前回の取得開始の10分前」より古いものが出たら打ち切り(`CACHE.overlapMs`)。6時間ごと・条件が変わったとき(`sigOf`)・手動で全件を取り直す(`fullEveryMs`)
 - 上限: 1回の取得件数 `limit`、1グループの上限 `max`(ページとコメントで別々)
@@ -132,7 +137,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
 - **列の高さ**: 設定 → `data-height` → 画面に合わせる(`fitHeight`。リサイズで追従)
 - **固定バー**: `position: sticky` ではなく、上端を越えたら JS で `fixed` にする(Confluence 側の overflow 対策)。位置・幅は整数 px
 - **スクロール**: 列の上では縦は列の中だけ。列がスクロールしないときはページへ。横は大カテゴリの行を動かす。列スクロール中はカードのホバーを止める(`.col.scrolling`)
-- **小窓**: カードを押すと `openInViewer`(既読にする)。小窓で表示中のカードは未読の表示でも残し、別のページに移るか閉じると消える。小窓の中では Confluence のショートカットを止め、J/K/B/Esc を小窓の操作にする
+- **小窓**: カードを押すと `openInViewer`(既読にする)。「新しいタブで開く」は押した時点で表示中のページ(`shownUrl`。中のリンクをたどった先)を開く。小窓で表示中のカードは未読の表示でも残し、別のページに移るか閉じると消える。小窓の中では Confluence のショートカットを止め、J/K/B/Esc を小窓の操作にする
 - **ファビコン**: `updateSummaries` のたびに未読の有無で点の色を変える(`setFavicon`)
 
 ---

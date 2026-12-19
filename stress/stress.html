@@ -250,6 +250,23 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
       _links: { webui: "/pages/viewpage.action?pageId=" + pg.id + "&focusedCommentId=" + (900000 + i) } });
   }
   const pageById = {}; PAGES.forEach(p => { pageById[p.id] = p; });
+  // 版の履歴を決まった形で作る(最新の版は今の版。前の版ほど古く、編集者は contributors から選ぶ)
+  const hh = (id, k) => { let h = 2166136261; const t = id + ":" + k; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h; };
+  function historyOf(id) {
+    const p = pageById[id];
+    if (!p) return null;
+    const out = [{ number: p.version.number, when: p.version.when, by: p.version.by }];
+    let t = new Date(p.version.when).getTime();
+    for (let k = p.version.number - 1; k >= 1; k--) {
+      const h = hh(id, k);
+      t -= (0.2 + (h % 1000) / 1000 * 5) * DAY;
+      const u = p.contributors[h % p.contributors.length];
+      out.push({ number: k, when: new Date(t).toISOString(), by: USERS.find(x => x.username === u) || p.version.by });
+    }
+    return out;
+  }
+  window.__fakeHistory = historyOf;
+  window.__fakePages = PAGES;
   const byTime = (a, b) => new Date(b.version.when) - new Date(a.version.when);
   PAGES.sort(byTime); COMMENTS.sort(byTime);
 
@@ -285,7 +302,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   const reqlog = [];
   function plog(cls, text) { reqlog.unshift({ t: new Date().toTimeString().slice(0, 8), cls, text }); reqlog.length = Math.min(reqlog.length, 80); dbgDirty = true; }
   let dbgDirty = true, flashKeys = {};
-  const stats = { reqs: 0, search: 0, perGroup: {}, bytes: 0 };
+  const stats = { reqs: 0, search: 0, perGroup: {}, bytes: 0 }; window.__stats = stats;
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const json = (body, status) => ({ ok: (status || 200) < 300, status: status || 200, statusText: "OK", json: async () => JSON.parse(JSON.stringify(body)) });
   const listIn = (q, field) => { const m = new RegExp(field + " in \\(([^)]*)\\)").exec(q); return m ? m[1].split(",").map(s => s.trim().replace(/^"|"$/g, "")) : null; };
@@ -334,6 +351,17 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
       const k = (m ? m[1] : "").toLowerCase();
       const hits = USERS.filter(u => u.username.toLowerCase().includes(k) || u.displayName.toLowerCase().includes(k)).slice(0, 20);
       return json({ results: hits.map(u => ({ user: { type: "known", username: u.username, displayName: u.displayName } })) });
+    }
+    // 版の履歴(Server/DC の experimental API と同じ形。新しい版から順に返す)
+    const vm = /\/rest\/(?:experimental|api)\/content\/(\d+)\/version/.exec(url);
+    if (vm) {
+      stats.history = (stats.history || 0) + 1;
+      const all = historyOf(vm[1]);
+      if (!all) return json({ message: "not found" }, 404);
+      const start = +((/[?&]start=(\d+)/.exec(url) || [0, 0])[1]);
+      const limit = +((/[?&]limit=(\d+)/.exec(url) || [0, 50])[1]);
+      const res = all.slice(start, start + limit);
+      return json({ results: res, start, limit, size: res.length, _links: start + limit < all.length ? { next: "x" } : {} });
     }
     if (url.includes("/rest/api/content/search")) {
       stats.search++;
@@ -594,4 +622,4 @@ window.CFR.viewerDoc = function (p) {
     '<div id="header">Confluence(ダミーのヘッダー。小窓では隠れ、「ページ全体」で出ます)</div><div class="wrap"><h1>' + e(p.title) + '</h1><div class="by">最終更新: ' + e(who) + (p.kind === "comment" ? "" : " ・ v" + e(p.version)) + ' ・ ' + e(p.url) + '</div>' + body + '</div>';
 };
 </script>
-<script src="feed-reader.js?v=2.18.1"></script>
+<script src="feed-reader.js?v=2.19.0"></script>
