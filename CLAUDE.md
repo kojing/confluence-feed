@@ -1,6 +1,6 @@
 # Confluence Feed Reader — 開発用プロンプト
 
-このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.24.2**。
+このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.24.3**。
 
 ---
 
@@ -90,7 +90,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
 - 編集者の判定(`editorMode`): CQL の `contributor` は過去の編集者も含むので、候補を集めるだけに使う
   - `last`: 最終更新者で絞り直す
   - `period`(既定): 最終更新者が一致すれば採用。違うページは版の履歴(`/rest/experimental/content/{id}/version`、だめなら `/rest/api/content/{id}/version`)で「期間内にその人の版があるか」を確かめる(`editInPeriod`)。見つかればカードに `p.by = { username, displayName, at }`
-  - 履歴の確認は取得の列を待たせない: `fetchTimeline` は覚えている答えだけ使い、残りを `unchecked` で返す → ストアの `queueChecks` が裏で順に確かめ(全体で同時2本・グループを順番に回す・開いているタブを先に)、当てはまったページを列に足す。残り数は `s.checking[tlId]`
+  - 履歴の確認は取得の列を待たせない: `fetchTimeline` は覚えている答えだけ使い、残りを `unchecked` で返す → ストアの `queueChecks` が裏で順に確かめ(全体で同時2本・グループを順番に回す・開いているタブを先に)、当てはまったページを列に足す(列の描き直しは `emitPagesSoon` で列ごとに 1.5 秒にまとめる)。残り数は `s.checking[tlId]`。当てはまらなかった確認は `emit("checking")` で、ボードは列の「残り n 件」(`.check-left`)の文字だけ書き換える(設定画面と固定バーは無視)。1件ごとに列を描き直すと、裏の確認の数分間ずっと重かった
   - 答えは `ページID:版` ごとに覚え(`histMemo`)、控え(IndexedDB `lists` の groups[mk].hist と by)にも残す。版が変わらなければ読み直さない
   - 履歴 API が 404/403 なら `source.historyOff` で最後に更新した人だけに戻す
 - 取得キュー: 同時 `concurrency`(既定3)。列ごとに `queued → loading → done/error`。`emit("status"|"progress"|"pages", tlId)`
@@ -136,6 +136,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
 - `render()` は列の縦横スクロール位置とページのスクロール位置を保って描き直す
 - 列のカードは最初 `CHUNK`(40)件だけ描き、列を下へスクロールしたら足す(`showMore`)
 - **タブ**: `tabMode()` = 行(カテゴリ)が2つ以上。すべてのカテゴリの列を横一列(`.strip-cols`、カテゴリごとに `.cat-group` と見出し `.cat-label`)に並べ、タブはその位置へスクロールするだけ(`selectRow` は描き直さない。タブで隠すと見落とすため。利用者の指示)。横スクロールで左端のカテゴリをタブの選択にする(`spyStrip`。`store.focusRow` も合わせる。タブを押した直後 0.9 秒は揺れないよう止める。その間に描き直したら、なめらかなスクロールが止まるので `render` の最後で目的の位置に直接置く)。選んだ位置は覚えない(開くたびに最初から)。「既読のグループを隠す」がオンで未読の列がないカテゴリのタブは押せない(`rowEnabled`)
+- **画面の外は描かない**: 横一列の列(`.strip-cols .col`)と列の中のカード(`.col-body .card`)に `content-visibility: auto`。列とカードが多くても配置と描画を省ける(以前は描画だけで 36% の時間を使っていた)
 - **列の高さ**: 設定 → `data-height` → 画面に合わせる(`fitHeight`。リサイズで追従)
 - **固定バー**: `position: sticky` ではなく、上端を越えたら JS で `fixed` にする(Confluence 側の overflow 対策)。位置・幅は整数 px
 - **スクロール**: 列の上では縦は列の中だけ。列がスクロールしないときはページへ。横は大カテゴリの行を動かす。列スクロール中はカードのホバーを止める(`.col.scrolling`)

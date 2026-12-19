@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.24.2
+ * Confluence Feed Reader  v2.24.3
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.24.2";
+  CFR.version = "2.24.3";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -1231,11 +1231,18 @@
         s.cache[tl.id] = list.filter(x => x.id !== p.id).concat(p).sort((x, y) => timeOf(y) - timeOf(x));
         s.noteTitles([p]);
         saveCacheSoon();
-        emit("pages", tl.id);
+        emitPagesSoon(tl.id);
       } else {
         if (b !== undefined) saveCacheSoon();
-        emit("status", tl.id);
+        // 当てはまらなかった確認は、列の「残り n 件」だけを書き換える(列全体を描き直さない)
+        emit(s.checking[tl.id] ? "checking" : "status", tl.id);
       }
+    }
+    // 確認で足したページは、列ごとに 1.5 秒にまとめて描き直す(裏で何百件も確かめる間、ずっと描き直さないように)
+    const pagesTimers = {};
+    function emitPagesSoon(id) {
+      if (pagesTimers[id]) return;
+      pagesTimers[id] = setTimeout(() => { delete pagesTimers[id]; emit("pages", id); }, 1500);
     }
 
     s.meta = {};   // tlId|条件 -> { fetchedAt: 前回取得を始めた時刻, fullAt: 前回の全件取得, truncated }
@@ -2382,6 +2389,9 @@
   .card a:hover { color: var(--accent); text-decoration: underline; }
   /* カード全体をリンクにする(チェックボタンだけは別に押せる)。中クリック・新しいタブで開くもそのまま使える */
   .card { position: relative; cursor: pointer; }
+  /* 画面の外の列とカードは、ブラウザに配置と描画を省かせる(横一列で列とカードが多くても重くならないように) */
+  .strip-cols .col { content-visibility: auto; contain-intrinsic-size: var(--col-w, 300px) 600px; }
+  .col-body .card { content-visibility: auto; contain-intrinsic-size: auto 84px; }
   .card a::after { content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: 0; }
   .card a:focus-visible { outline: none; }
   .card a:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -3476,6 +3486,11 @@
     function schedule(why, id) {
       // 保存の完了はバーの「保存できませんでした」表示だけ更新する(タイムライン全体は描き直さない)
       if (why === "saved") { if (!raf) raf = (window.requestAnimationFrame || setTimeout)(flushRender); return; }
+      if (why === "checking") {
+        const n = boardEl.querySelector(`.col[data-tl="${cssId(id)}"] .check-left`);
+        if (n) n.textContent = String(store.checking[id] || 0);
+        return;
+      }
       if (why === "read" && Array.isArray(id)) {
         // 既読の変化は、そのページを含む列だけ描き直す(ボード全体は描き直さない)
         const ids = new Set(id);
@@ -3730,7 +3745,7 @@
       if (busy && cached && all.length) foot = `<div class="more"><span class="spin ${st === "queued" ? "wait" : ""}" aria-hidden="true"></span>${st === "queued" ? "再取得を待機中" : (fetched ? `さらに取得中(${fetched}件まで受信)` : "最新を取得中")}</div>`;
       if (st === "error" && all.length) foot += `<div class="note-line err">再取得できませんでした: ${esc(store.errors[tl.id])}。前回の結果を表示しています</div>`;
       if (!busy && store.truncated[tl.id]) foot += `<div class="note-line limit">上限に達しました</div>`;
-      if (store.checking[tl.id]) foot += `<div class="more"><span class="spin wait" aria-hidden="true"></span>編集者の更新を確認中(残り ${store.checking[tl.id]} 件)</div>`;
+      if (store.checking[tl.id]) foot += `<div class="more"><span class="spin wait" aria-hidden="true"></span>編集者の更新を確認中(残り <span class="check-left">${store.checking[tl.id]}</span> 件)</div>`;
       if (!busy && store.source.historyOff && tl.editors.length && tl.editorMode !== "last") foot += `<div class="note-line">版の履歴を読めないため、最後に更新した人だけで絞っています</div>`;
 
       return `
@@ -4002,7 +4017,7 @@
     // どの要素がスクロールしても拾えるよう、capture で受ける
     document.addEventListener("scroll", requestStick, { capture: true, passive: true });
     window.addEventListener("resize", requestStick, { passive: true });
-    store.on(requestStick);
+    store.on(why => { if (why !== "checking") requestStick(); });   // 確認の残り数だけの変化では位置を測り直さない
 
     store.on(schedule);
     render();
@@ -4976,7 +4991,7 @@
       // 別マクロでカテゴリが消えたら、編集中のカテゴリ指定も外す
       if (draft && draft.categoryId && !store.state.categories.find(c => c.id === draft.categoryId)) draft.categoryId = null;
       if (why === "read" && draft) { render(); return; }
-      if (why === "pages" || why === "status" || why === "progress") return; // 設定画面には不要
+      if (why === "pages" || why === "status" || why === "progress" || why === "checking") return; // 設定画面には不要
       render();
     });
     render();
