@@ -355,6 +355,21 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   const pkey = pid => "cfr-stress-props:" + pid;
   const propsLoad = (pid) => { try { return JSON.parse(localStorage.getItem(pkey(pid || SYNC_PAGE)) || "{}"); } catch (e) { return {}; } };
   const propsSave = (db, pid) => { try { localStorage.setItem(pkey(pid || SYNC_PAGE), JSON.stringify(db)); } catch (e) {} };
+  // 仮データの中身(既読の初期値・版ごとの本文など)を変えたら SEED を上げる。
+  // 前の仮データで保存したブラウザの記録(既読・控え・偽の同期ページ)が残っていると、新しい仮データの見本
+  // (読んだあとに更新されたページ・変更点の見本など)が出ないため、開いたときに一度だけ消す。
+  // このスクリプトは feed-reader.js より先に動くので、本体が DB を開く前に消える(開く側は削除が終わるまで待つ)
+  const SEED = "2024-12-19-diff";
+  try {
+    if (localStorage.getItem("cfr-stress-seed") !== SEED) {
+      localStorage.removeItem(pkey(SYNC_PAGE)); localStorage.removeItem(pkey(OLD_PAGE));
+      Object.keys(localStorage).filter(k => /^cfr-(tab|state|cache):/.test(k)).forEach(k => localStorage.removeItem(k));
+      if (window.indexedDB) indexedDB.deleteDatabase("cfr-cache");
+      ss.del(K.sim);
+      localStorage.setItem("cfr-stress-seed", SEED);
+      window.__seedReset = true;
+    }
+  } catch (e) { /* 保存できない環境 */ }
   const u8 = str => new TextEncoder().encode(str).length;
   const reqlog = [];
   function plog(cls, text) { reqlog.unshift({ t: new Date().toTimeString().slice(0, 8), cls, text }); reqlog.length = Math.min(reqlog.length, 80); dbgDirty = true; }
@@ -573,8 +588,10 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
     const st = store(); if (!st) return;
     const s2 = ss.get(K.sim) || {};
     const names = [];
+    // 3件のうち2件は既読のページを更新する(紫の「更新」のカードになり、変更点が出る)
+    const readNow = PAGES.filter(x => { const r = st.state.read[x.id]; return r && r.v >= x.version.number; });
     for (let i = 0; i < 3; i++) {
-      const p = PAGES[Math.floor(Math.random() * PAGES.length)];
+      const p = i < 2 && readNow.length ? readNow.splice(Math.floor(Math.random() * readNow.length), 1)[0] : PAGES[Math.floor(Math.random() * PAGES.length)];
       const by = USERS[Math.floor(Math.random() * USERS.length)];
       p.version = { number: p.version.number + 1, when: new Date().toISOString(), by };
       if (!p.contributors.includes(by.username)) p.contributors.push(by.username);
@@ -587,6 +604,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
     st.fetchAll();
   });
 
+  if (window.__seedReset) setTimeout(() => log("仮データが新しくなったため、ブラウザの記録(既読・控え・同期ページ)を作り直しました"), 0);
   const tabs = [["tab-board", "panel-board"], ["tab-settings", "panel-settings"]];
   function selectTab(id) {
     tabs.forEach(([t, pnl]) => { const on = t === id; document.getElementById(t).setAttribute("aria-selected", on); document.getElementById(pnl).hidden = !on; });
