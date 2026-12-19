@@ -1,6 +1,6 @@
 # Confluence Feed Reader — 開発用プロンプト
 
-このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.21.0**。
+このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.22.0**。
 
 ---
 
@@ -72,7 +72,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
   important:  [{ username, displayName }],   // 重要な更新者(構成)。最終更新者か p.by が当てはまるカードに「優先度：高」(store.isImportant)
   spaceHistory: [{ key, name }],             // グループに設定したことがあるスペース(構成)。編集画面の候補。ほかは検索(spaceHits)で足す
   links:      [{ id, text, url }],   // 検索バーの下のリンク(構成。normalizeLinks で http(s) と / 始まりだけ許す。30 個まで)
-  display:    { height, width, limit, max, theme, hideEmpty, openIn, unreadColor, updatedColor },  // null は既定
+  display:    { height, width, limit, max, theme, hideEmpty, cardDiff /* false = 更新のカードに変更点を出さない */, openIn, unreadColor, updatedColor },  // null は既定
   settingsAt, structAt, viewAt   // 設定の変更時刻(下の「設定の合わせ方」)
 }
 ```
@@ -144,6 +144,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
   - 本文は `source.getBody(id, version)`(`?expand=body.storage,version` と `status=historical&version=N`、だめなら experimental の版 API)と `versionNotes`(版のメモ)。`histSlot(fn, true)` で履歴の確認より先に通す。見えてきた項目から読む(IntersectionObserver)、終わったら `patchDigestItem` でその項目だけ差し替え
   - 開いている間は read/state でだけ描き直す(`digestDirty`)。裏の取得・確認(status/progress/pages)では一覧を動かさない
   - 差分は `DIFF`(AI なし): `units` でストレージ形式を見出しの道筋つきの単位(文・見出し・表の行・画像・コード)に分け、`seq`(LCS)で比べ、同じ場所の消えた文と増えた文を `similar` で組にして書き換え(`inline` で語の単位の差。ほぼ全部変わったら `split`)。検証用に `CFR.diff`
+- **更新のカードの変更点**: `store.isUpdated(p)` のカードだけ(`cardDiffHtml`)。比べる版は `cardBase`(前に読んだ版→今の版)で、変更点の一覧と同じ `digestCache` を使う。見えてきたカードから読む(`observeCardDiffs`。`updateSummaries` と `showMore` から呼ぶ)、終わったら `patchCardDiffs` でそのページのカードの `.cd` だけ差し替え。「ほか n 件」は `cardExpanded`。`display.cardDiff === false` で出さない
 - **ファビコン**: `updateSummaries` のたびに未読の有無で点の色を変える(`setFavicon`)
 
 ---
