@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.20.0
+ * Confluence Feed Reader  v2.21.0
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.20.0";
+  CFR.version = "2.21.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -181,6 +181,171 @@
   const uid = () => "t" + Math.random().toString(36).slice(2, 9);
   const splitList = s => String(s || "").split(/[,、\s]+/).map(x => x.trim()).filter(Boolean);
   const uniq = arr => Array.from(new Set(arr));
+
+
+  // ==========================================================================
+  // 変更点(版の本文の差分)。AI は使わず、本文を文・表の行・画像に分けて比べる
+  // ==========================================================================
+  const DIFF = {
+    // ストレージ形式(XHTML)を、見出しの道筋つきの単位(文・見出し・表の行・画像・コード)に分ける
+    units(html) {
+      const src = String(html || "")
+        .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, t) => esc(t))   // リンクの文字やコードは CDATA の中にある
+        .replace(/<br\s*\/?>/gi, "\n");
+      const doc = new DOMParser().parseFromString(`<div id="r">${src}</div>`, "text/html");
+      const root = doc.getElementById("r");
+      // マクロの設定値やタスクの状態は本文ではない
+      ["ac:parameter", "ac:task-id", "ac:task-status", "ac:placeholder"].forEach(t => Array.from(root.getElementsByTagName(t)).forEach(n => n.remove()));
+      const out = [], heads = [];
+      const clean = t => String(t || "").replace(/[\u00a0\s]+/g, " ").trim();
+      const push = (k, t) => { t = clean(t); if (t) out.push({ k, t, path: heads.filter(Boolean) }); };
+      const pushText = t => DIFF.sentences(t).forEach(x => push("text", x));
+      const imgName = n => { const a = n.getElementsByTagName("ri:attachment")[0], u = n.getElementsByTagName("ri:url")[0]; return (a && a.getAttribute("ri:filename")) || (u && u.getAttribute("ri:value")) || "画像"; };
+      const own = n => { const c = n.cloneNode(true); Array.from(c.querySelectorAll("ul,ol")).forEach(x => x.remove()); Array.from(c.getElementsByTagName("ac:task-list")).forEach(x => x.remove()); return c.textContent; };
+      const hasBlock = n => Array.from(n.children).some(c => /^(p|div|ul|ol|table|h[1-6]|pre|blockquote|ac:structured-macro|ac:layout|ac:layout-section|ac:layout-cell|ac:rich-text-body|ac:task-list)$/i.test(c.tagName));
+      const walk = node => {
+        Array.from(node.children).forEach(c => {
+          const tag = c.tagName.toLowerCase();
+          const hm = /^h([1-6])$/.exec(tag);
+          if (hm) {
+            const lv = +hm[1];
+            heads.length = lv - 1; heads[lv - 1] = clean(c.textContent);
+            for (let i = 0; i < lv - 1; i++) if (heads[i] === undefined) heads[i] = "";
+            push("h", c.textContent);
+            return;
+          }
+          if (tag === "table") {
+            Array.from(c.querySelectorAll("tr")).forEach(tr => {
+              if (tr.closest("table") !== c) return;   // 入れ子の表は外側の行に含める
+              const cells = Array.from(tr.children).map(td => clean(td.textContent));
+              while (cells.length > 1 && !cells[cells.length - 1]) cells.pop();   // 後ろの空のセルは出さない
+              push("row", cells.join(" | "));
+            });
+            return;
+          }
+          if (tag === "ac:image") { push("img", imgName(c)); return; }
+          if (tag === "ac:structured-macro") {
+            const name = (c.getAttribute("ac:name") || "").toLowerCase();
+            if (name === "code" || name === "noformat") {
+              const b = c.getElementsByTagName("ac:plain-text-body")[0];
+              String(b ? b.textContent : "").split(/\n/).forEach(l => push("code", l));
+              return;
+            }
+            if (/^(toc|children|recently-updated|pagetree|contentbylabel|livesearch|anchor)$/.test(name)) return;   // 中身が自動で変わるマクロ
+            walk(c); return;
+          }
+          if (tag === "li" || tag === "ac:task") {
+            pushText(own(c));
+            Array.from(c.getElementsByTagName("ac:image")).forEach(i => push("img", imgName(i)));
+            walk(c); return;
+          }
+          if (tag === "ul" || tag === "ol" || tag === "ac:task-list") { walk(c); return; }
+          if (tag === "ac:task-body") return;   // ac:task で読んだ
+          if ((tag === "p" || tag === "pre" || tag === "blockquote" || !hasBlock(c)) && tag !== "ac:rich-text-body" && tag !== "div") {
+            pushText(c.textContent);
+            Array.from(c.getElementsByTagName("ac:image")).forEach(i => push("img", imgName(i)));
+            return;
+          }
+          walk(c);
+        });
+      };
+      walk(root);
+      return out;
+    },
+    // 文に分ける(。!?と改行の後ろ)
+    sentences(t) {
+      return String(t || "").split(/\n+/).flatMap(line => line.replace(/([。！？!?])\s*/g, "$1\u0000").split("\u0000")).map(x => x.trim()).filter(Boolean);
+    },
+    key: u => u.k + "\u0001" + u.t.normalize("NFKC").replace(/\s+/g, " "),
+    // 2つの列の差(同じもの・消えたもの・増えたもの)。共通の頭と尻を除いてから LCS
+    seq(a, b, eq) {
+      eq = eq || ((x, y) => x === y);
+      let s = 0;
+      while (s < a.length && s < b.length && eq(a[s], b[s])) s++;
+      let ea = a.length, eb = b.length;
+      while (ea > s && eb > s && eq(a[ea - 1], b[eb - 1])) { ea--; eb--; }
+      const ops = [];
+      for (let i = 0; i < s; i++) ops.push({ op: "=", a: i, b: i });
+      const n = ea - s, m = eb - s;
+      if (n && m && n * m <= 4e6) {
+        const W = m + 1, L = new Int32Array((n + 1) * W);
+        for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+          L[i * W + j] = eq(a[s + i], b[s + j]) ? L[(i + 1) * W + j + 1] + 1 : Math.max(L[(i + 1) * W + j], L[i * W + j + 1]);
+        let i = 0, j = 0;
+        while (i < n && j < m) {
+          if (eq(a[s + i], b[s + j])) { ops.push({ op: "=", a: s + i, b: s + j }); i++; j++; }
+          else if (L[(i + 1) * W + j] >= L[i * W + j + 1]) { ops.push({ op: "-", a: s + i }); i++; }
+          else { ops.push({ op: "+", b: s + j }); j++; }
+        }
+        for (; i < n; i++) ops.push({ op: "-", a: s + i });
+        for (; j < m; j++) ops.push({ op: "+", b: s + j });
+      } else {
+        for (let i = 0; i < n; i++) ops.push({ op: "-", a: s + i });
+        for (let j = 0; j < m; j++) ops.push({ op: "+", b: s + j });
+      }
+      for (let i = ea, j = eb; i < a.length; i++, j++) ops.push({ op: "=", a: i, b: j });
+      return ops;
+    },
+    // 文の中の差は「語」の単位で(数字や英単語は丸ごと、日本語は1文字ずつ)
+    tokens: t => String(t).match(/[A-Za-z0-9_.,%+\-]+|\s+|[\s\S]/gu) || [],
+    inline(a, b) {
+      const ta = DIFF.tokens(a), tb = DIFF.tokens(b);
+      if (ta.length * tb.length > 90000) return [{ t: "-", s: a }, { t: "+", s: b }];
+      const segs = [];
+      const add = (t, s) => { const l = segs[segs.length - 1]; if (l && l.t === t) l.s += s; else segs.push({ t, s }); };
+      DIFF.seq(ta, tb).forEach(o => o.op === "=" ? add("=", ta[o.a]) : o.op === "-" ? add("-", ta[o.a]) : add("+", tb[o.b]));
+      return segs;
+    },
+    similar(a, b) {
+      const bg = t => { const s = t.normalize("NFKC"), m = new Map(); for (let i = 0; i < s.length - 1; i++) { const g = s.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); } return m; };
+      if (a.length < 3 || b.length < 3) return a === b ? 1 : 0;
+      const A = bg(a), B = bg(b);
+      let hit = 0, na = 0, nb = 0;
+      A.forEach((v, g) => { na += v; hit += Math.min(v, B.get(g) || 0); });
+      B.forEach(v => { nb += v; });
+      return (2 * hit) / (na + nb || 1);
+    },
+    // 2つの版の本文の変更点。[{ path:[見出し], items:[{ type:"mod"|"del"|"add", k, old, now, segs, split }] }]
+    compare(oldHtml, newHtml) {
+      const A = oldHtml == null ? [] : DIFF.units(oldHtml), B = DIFF.units(newHtml);
+      const ka = A.map(DIFF.key), kb = B.map(DIFF.key);
+      const ops = DIFF.seq(ka, kb);
+      const changes = [];
+      let run = [];
+      const flush = () => {
+        if (!run.length) return;
+        const dels = run.filter(o => o.op === "-"), ins = run.filter(o => o.op === "+");
+        const used = new Set(), pairOf = new Map();
+        // 同じ場所で1文消えて1文増えたなら、書き換えとみなす
+        if (dels.length === 1 && ins.length === 1 && A[dels[0].a].k === B[ins[0].b].k) { used.add(0); pairOf.set(0, dels[0]); }
+        else dels.forEach(d => {
+          let best = -1, bs = 0.45;
+          ins.forEach((x, j) => { if (used.has(j) || A[d.a].k !== B[x.b].k) return; const sc = DIFF.similar(A[d.a].t, B[x.b].t); if (sc > bs) { bs = sc; best = j; } });
+          if (best >= 0) { used.add(best); pairOf.set(best, d); }
+        });
+        dels.forEach(d => { if (![...pairOf.values()].includes(d)) changes.push({ type: "del", k: A[d.a].k, old: A[d.a].t, path: A[d.a].path }); });
+        ins.forEach((x, j) => {
+          const u = B[x.b], d = pairOf.get(j);
+          if (!d) { changes.push({ type: "add", k: u.k, now: u.t, path: u.path }); return; }
+          const segs = DIFF.inline(A[d.a].t, u.t);
+          const same = segs.filter(s => s.t === "=").reduce((n, s) => n + s.s.length, 0);
+          // ほとんど書き換わった文は、消えた文と増えた文の2行で見せる
+          changes.push({ type: "mod", k: u.k, old: A[d.a].t, now: u.t, segs, split: same / Math.max(A[d.a].t.length, u.t.length) < 0.35, path: u.path });
+        });
+        run = [];
+      };
+      ops.forEach(o => { if (o.op === "=") flush(); else run.push(o); });
+      flush();
+      // 同じ見出しの下の変更をまとめる
+      const groups = [];
+      changes.forEach(c => {
+        const p = c.path.join(" > "), g = groups[groups.length - 1];
+        if (g && g.key === p) g.items.push(c); else groups.push({ key: p, path: c.path, items: [c] });
+      });
+      return { groups, count: changes.length, added: oldHtml == null };
+    }
+  };
+  CFR.diff = DIFF;   // 検証用
 
   function relTime(iso) {
     const diff = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -409,8 +574,9 @@
     // 版の履歴の通信は、全グループ合わせて同時に2本まで(取得の3本と合わせても、ブラウザの同時接続を使い切らない)
     let histActive = 0;
     const histWait = [];
-    async function histSlot(fn) {
-      if (histActive >= 2) await new Promise(r => histWait.push(r));
+    // front: 見ている画面のための読み込み(変更点の本文)は、裏の履歴の確認より先に通す
+    async function histSlot(fn, front) {
+      if (histActive >= 2) await new Promise(r => front ? histWait.unshift(r) : histWait.push(r));
       histActive++;
       try { return await fn(); }
       finally { histActive--; const n = histWait.shift(); if (n) n(); }
@@ -479,6 +645,29 @@
       }
     }
 
+    // ---- 変更点のための本文 ----
+    // version を省くと今の版。古い版は status=historical で読み、だめなら experimental の版 API で読む
+    async function getBody0(id, version) {
+      const cur = version == null;
+      try {
+        const d = await api(`/rest/api/content/${id}?expand=body.storage,version${cur ? "" : `&status=historical&version=${version}`}`);
+        return { html: (d.body && d.body.storage && d.body.storage.value) || "", version: d.version ? d.version.number : version, message: (d.version && d.version.message) || "" };
+      } catch (e) {
+        if (cur || ![400, 404, 501].includes(e.status)) throw e;
+        const d = await api(`/rest/experimental/content/${id}/version/${version}?expand=content.body.storage`);
+        const c = d.content || {};
+        return { html: (c.body && c.body.storage && c.body.storage.value) || "", version, message: d.message || "" };
+      }
+    }
+    // from より後ろ〜to までの版に付いた「変更内容」のメモ(新しい順)
+    async function versionNotes(id, from, to) {
+      try {
+        const d = await histSlot(() => versionsPage0(id, 0), true);
+        return (d.results || []).filter(v => v.number > (from || 0) && v.number <= to && v.message && String(v.message).trim())
+          .sort((a, b) => b.number - a.number).map(v => ({ number: v.number, message: String(v.message).trim(), by: v.by ? (v.by.displayName || userOf(v.by)) : "" }));
+      } catch (e) { return []; }
+    }
+
     async function search(cql, limit) {
       const d = await api(`/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=${limit}&expand=space,version,metadata.labels`);
       const linkBase = (d._links && d._links.base) || (location.origin + base);
@@ -489,6 +678,8 @@
       demo: false,
       get historyOff() { return historyOff; },
       checkEdit,
+      getBody: (id, version) => histSlot(() => getBody0(id, version), true),   // 履歴と同じく同時2本まで
+      versionNotes,
       async getUser() {
         const d = await api("/rest/api/user/current");
         return { username: d.username, displayName: d.displayName || d.username };
@@ -1996,6 +2187,46 @@
   .home-links { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: -2px; min-width: 0; }
   .home-links[hidden] { display: none; }
   .card .meta.by { margin-top: 2px; color: var(--accent); }
+  /* ---- 変更点の一覧 ---- */
+  .digest { padding: 12px 16px 24px; outline: none; }
+  .digest[hidden], .rows[hidden] { display: none; }
+  .dg-top { display: flex; align-items: center; gap: 10px; max-width: 960px; margin: 2px auto 12px; font-size: 12.5px; color: var(--text-sub); }
+  .dg-top b { font-size: 15px; color: var(--text); }
+  .dg-top .spacer { flex: 1; }
+  .ghost-btn { font: inherit; font-size: 12px; color: var(--text-sub); background: transparent; border: 1px solid var(--line); border-radius: var(--r-sm, 6px); padding: 4px 10px; cursor: pointer; }
+  .ghost-btn:hover { color: var(--text); border-color: var(--text-faint); }
+  .dg-list { display: flex; flex-direction: column; gap: 12px; max-width: 960px; margin: 0 auto; }
+  .dg-item { position: relative; border: 1px solid var(--line); border-radius: var(--r-md, 8px); background: var(--surface); padding: 14px 18px 12px; }
+  .dg-item.read { opacity: .55; }
+  .dg-item.viewing { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .dg-head { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+  .dg-head .prio { margin: 0; }
+  .dg-time { margin-left: auto; font-size: 12px; color: var(--text-faint); white-space: nowrap; }
+  .dg-head .mark { position: static; }
+  .dg-title { display: block; margin: 6px 0 3px; font-size: 16px; font-weight: 700; line-height: 1.45; color: var(--text); text-decoration: none; }
+  .dg-title:hover { color: var(--accent); text-decoration: underline; }
+  .dg-title mark, .dg-sub mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+  .dg-sub { font-size: 11.5px; color: var(--text-sub); }
+  .dg-body { margin-top: 6px; }
+  .dg-path { margin: 12px 0 6px; font-size: 12.5px; color: var(--text-sub); }
+  .dg-line { margin: 6px 0; padding: 8px 12px; border-radius: 8px; font-size: 13.5px; line-height: 1.65; overflow-wrap: anywhere; }
+  .dg-line.del { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+  .dg-line.del s { text-decoration-thickness: 1.5px; }
+  .dg-line.add { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, transparent); }
+  .dg-line.mod { color: var(--text); background: var(--surface-2); }
+  .dg-line.mod del { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); text-decoration: line-through; text-decoration-thickness: 1.5px; border-radius: 3px; padding: 0 2px; }
+  .dg-line.mod ins { color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent); text-decoration: none; font-weight: 700; border-radius: 3px; padding: 0 2px; }
+  .dg-line.new { color: var(--text-sub); background: var(--surface-2); }
+  .dg-tag { display: inline-block; margin-right: 6px; padding: 0 5px; font-size: 10px; font-weight: 700; line-height: 16px; border: 1px solid currentColor; border-radius: 4px; opacity: .75; vertical-align: 1px; }
+  .dg-note { margin-top: 8px; padding: 6px 10px; font-size: 12.5px; color: var(--text); border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); border-radius: 0 6px 6px 0; }
+  .dg-note-by { margin-left: 8px; font-size: 11px; color: var(--text-faint); }
+  .dg-msg { display: flex; align-items: center; gap: 8px; margin: 8px 0 2px; font-size: 12.5px; color: var(--text-sub); }
+  .dg-msg.err { color: var(--danger); }
+  .dg-msg .spin { width: 12px; height: 12px; }
+  .link-btn { font: inherit; color: var(--accent); background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline; }
+  .dg-outline { margin: 6px 0; font-size: 12.5px; line-height: 1.7; color: var(--text-sub); }
+  .dg-more { margin-top: 4px; font: inherit; font-size: 12px; color: var(--accent); background: transparent; border: none; padding: 4px 0; cursor: pointer; }
+  .dg-more:hover { text-decoration: underline; }
   .card .prio { display: block; width: fit-content; margin: 0 0 5px; font-size: 10.5px; font-weight: 700; line-height: 1; padding: 4px 8px; border-radius: 999px; color: var(--danger, #d93025); background: color-mix(in srgb, var(--danger, #d93025) 14%, transparent); }
   .imp-chip { display: inline-flex; align-items: center; gap: 4px; padding-right: 4px; cursor: default; }
   .imp-x { border: none; background: transparent; color: var(--text-faint); font-size: 14px; line-height: 1; padding: 0 4px; border-radius: 50%; cursor: pointer; }
@@ -2837,6 +3068,10 @@
           <svg class="eye-off" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5l11 11M6.6 3.7A6.6 6.6 0 0 1 8 3.5c4.1 0 6.5 4.5 6.5 4.5a11 11 0 0 1-1.9 2.4M4.2 4.9A11 11 0 0 0 1.5 8s2.4 4.5 6.5 4.5c1 0 1.9-.3 2.7-.7M6.6 6.6a2 2 0 0 0 2.8 2.8"/></svg>
           <span>既読のグループを隠す</span>
         </button>
+        <button type="button" class="hide-empty digest-btn" data-act="digest" aria-pressed="false" title="未読のページの変更点を一覧で見る">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h10M3 8h6M3 12.5h8"/><path d="M12 7l2 2-2 2"/></svg>
+          <span>変更点</span>
+        </button>
         <span class="hits" data-sum="hits" aria-live="polite"></span>
         <span class="spacer"></span>
         <span class="save-err" data-sum="err"></span>
@@ -2846,10 +3081,12 @@
         <div class="cat-tabs" data-sum="tabs" hidden></div>
       </div>
       <div class="bar-spacer" hidden></div>
-      <div class="rows" tabindex="-1"></div>`;
+      <div class="rows" tabindex="-1"></div>
+      <div class="digest" tabindex="-1" hidden aria-label="変更点"></div>`;
     const barEl = boardEl.querySelector(".bar");
     const barSpacer = boardEl.querySelector(".bar-spacer");
     const rowsEl = boardEl.querySelector(".rows");
+    const digestEl = boardEl.querySelector(".digest");
     const searchIn = barEl.querySelector(".search-in");
     const searchClear = barEl.querySelector(".search-clear");
     const toast = makeToast(root);
@@ -2889,6 +3126,7 @@
     }
     function selectRow(id) {
       activeRow = id; tabsChosen = true;
+      digestKeep.clear();
       store.focusRow = id;
       render();
     }
@@ -2970,9 +3208,10 @@
         markRead: p => store.markRead([p]),
         markUnread: p => store.markUnread([p]),
         neighbors: id => {
+          // 変更点の一覧から開いたときは、一覧の並び順で前後に移る
           const t = store.state.timelines.find(x => x.id === viewingTl);
-          if (!t) return { prev: null, next: null, index: -1, total: 0 };
-          const list = colList(t).list;
+          if (!digestOpen && !t) return { prev: null, next: null, index: -1, total: 0 };
+          const list = digestOpen ? digestPages().map(x => x.p) : colList(t).list;
           const i = list.findIndex(x => x.id === id);
           return { prev: i > 0 ? list[i - 1] : null, next: i < 0 ? (list[0] || null) : (list[i + 1] || null), index: i, total: list.length };
         },
@@ -2981,7 +3220,7 @@
           const prev = viewingId; viewingId = null;
           if (prev) schedule("read", [prev]);
           // フォーカスをタイムラインに戻す(キー操作が Confluence のショートカットに渡らないように)
-          try { rowsEl.focus({ preventScroll: true }); } catch (e) { /* 無視 */ }
+          try { (digestOpen ? digestEl : rowsEl).focus({ preventScroll: true }); } catch (e) { /* 無視 */ }
         },
         toast: m => toast(m)
       });
@@ -2989,6 +3228,150 @@
       return viewerObj;
     }
     // 小窓で開いたページは既読にする。前に表示していたページは、未読の表示からここで消える
+    // ---- 変更点の一覧 ----
+    // 開いているタブ(タブがなければ全部)の未読ページを、重要な更新者のものから順に並べ、本文の変更点を見せる
+    let digestOpen = false;
+    const digestCache = new Map();     // "ページID:比べる版:今の版" -> { state, res, notes, error }
+    const digestBase = new Map();      // ページID -> { from, to, label }(開いている間は固定。既読にしても比べる相手を変えない)
+    const digestKeep = new Set();      // 開いている間に既読にしたページも残す
+    const digestExpanded = new Set();
+    const DG_FIRST = 3;                // はじめに見せる変更の数
+    let digestIO = null;
+    function setDigest(on) {
+      digestOpen = on; digestDirty = false;
+      if (!on) { digestKeep.clear(); digestBase.clear(); digestExpanded.clear(); }
+      render();
+      (on ? digestEl : rowsEl).focus({ preventScroll: true });
+    }
+    function digestPages() {
+      const row = tabMode() ? currentRow(rowsOf(store.state)) : null;
+      const tls = row ? row.tls : store.state.timelines;
+      const map = new Map();
+      tls.forEach(t => (store.cache[t.id] || []).forEach(p => {
+        if (map.has(p.id) || !matches(p)) return;
+        if (!store.isUnread(p) && !digestKeep.has(p.id)) return;
+        digestKeep.add(p.id);
+        map.set(p.id, { p, tl: t.id });
+      }));
+      return Array.from(map.values()).sort((a, b) => (store.isImportant(b.p) - store.isImportant(a.p)) || (timeOf(b.p) - timeOf(a.p)));
+    }
+    function baseOf(p) {
+      const b = digestBase.get(p.id);
+      if (b && b.to === p.version) return b;
+      const r = store.state.read[p.id];
+      const nb = r && r.v > 0 && r.v < p.version ? { from: r.v, to: p.version, label: `前に読んだ v${r.v} から` }
+        : p.version > 1 ? { from: p.version - 1, to: p.version, label: "前の版から(まだ読んでいないページ)" }
+        : { from: null, to: p.version, label: "新しいページ" };
+      digestBase.set(p.id, nb);
+      return nb;
+    }
+    const dgKey = (p, b) => `${p.id}:${b.from}:${b.to}`;
+    async function loadDiff(p) {
+      const b = baseOf(p), key = dgKey(p, b);
+      if (digestCache.has(key) || !store.source.getBody) return;
+      digestCache.set(key, { state: "loading" });
+      try {
+        const [cur, old] = await Promise.all([store.source.getBody(p.id), b.from ? store.source.getBody(p.id, b.from) : Promise.resolve(null)]);
+        const res = DIFF.compare(old ? old.html : null, cur.html);
+        let notes = b.from && store.source.versionNotes ? await store.source.versionNotes(p.id, b.from, b.to) : [];
+        if (!notes.length && cur.message) notes = [{ number: b.to, message: cur.message, by: "" }];
+        digestCache.set(key, { state: "done", res, notes });
+      } catch (e) {
+        digestCache.set(key, { state: "error", error: e.message || String(e) });
+      }
+      if (digestOpen) patchDigestItem(p.id);
+    }
+    // 読み終えた項目だけを差し替える(一覧全体は描き直さない)
+    function patchDigestItem(id) {
+      const el = digestEl.querySelector(`.dg-item[data-id="${cssId(id)}"]`);
+      if (!el) return;
+      const x = digestPages().find(y => y.p.id === id);
+      if (!x) return;
+      const tmp = document.createElement("div");
+      tmp.innerHTML = dgItemHtml(x);
+      const fresh = tmp.firstElementChild;
+      const hadFocus = el.contains(shadow.activeElement);
+      el.replaceWith(fresh);
+      if (hadFocus) digestEl.focus({ preventScroll: true });
+    }
+    const hm = iso => { const d = new Date(iso), n = new Date(); const t = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === n.toDateString() ? t : `${d.getMonth() + 1}/${d.getDate()} ${t}`; };
+    const DG_TAG = { row: "表", h: "見出し", img: "画像", code: "コード" };
+    function dgLine(c, added) {
+      const tag = DG_TAG[c.k] ? `<span class="dg-tag">${DG_TAG[c.k]}</span>` : "";
+      if (c.k === "img") return `<div class="dg-line ${added ? "new" : c.type === "del" ? "del" : "add"}">${tag}${c.type === "del" ? "画像を削除" : "画像を追加"}: ${esc(c.type === "del" ? c.old : c.now)}</div>`;
+      if (c.type === "del") return `<div class="dg-line del">${tag}<s>${esc(c.old)}</s></div>`;
+      if (c.type === "add") return `<div class="dg-line ${added ? "new" : "add"}">${tag}${esc(c.now)}</div>`;
+      if (c.split) return `<div class="dg-line del">${tag}<s>${esc(c.old)}</s></div><div class="dg-line add">${tag}${esc(c.now)}</div>`;
+      return `<div class="dg-line mod">${tag}${c.segs.map(sg => sg.t === "=" ? esc(sg.s) : sg.t === "-" ? `<del>${esc(sg.s)}</del>` : `<ins>${esc(sg.s)}</ins>`).join("")}</div>`;
+    }
+    function dgBody(p, e) {
+      if (p.kind === "comment") return `<div class="dg-line new"><span class="dg-tag">コメント</span>${esc(p.excerpt || "")}</div>`;
+      if (!store.source.getBody) return `<div class="dg-msg">この環境では変更点を読めません</div>`;
+      if (!e || e.state === "loading") return `<div class="dg-msg"><span class="spin" aria-hidden="true"></span>変更点を読み込んでいます…</div>`;
+      if (e.state === "error") return `<div class="dg-msg err">変更点を読めませんでした: ${esc(e.error)} <button type="button" class="link-btn" data-act="dg-retry" data-key="${esc(dgKey(p, baseOf(p)))}">もう一度</button></div>`;
+      const r = e.res;
+      if (r.added) {
+        // 新しいページは全文が「追加」になるので、見出しの目次と書き出しだけを見せる
+        const all = r.groups.flatMap(g => g.items);
+        const hs = all.filter(c => c.k === "h").map(c => c.now), first = all.filter(c => c.k === "text").slice(0, 2);
+        return `<div class="dg-msg">新しいページです</div>${hs.length ? `<div class="dg-outline"><span class="dg-tag">見出し</span>${hs.slice(0, 10).map(esc).join(" ／ ")}${hs.length > 10 ? ` ほか ${hs.length - 10}` : ""}</div>` : ""}${first.map(c => dgLine(c, true)).join("")}`;
+      }
+      if (!r.count) return `<div class="dg-msg">本文の文章に変更はありません(書式・マクロの設定などの変更です)</div>`;
+      const open = digestExpanded.has(p.id);
+      let left = open ? Infinity : DG_FIRST, html = "", shown = 0;
+      for (const g of r.groups) {
+        if (left <= 0) break;
+        const items = g.items.slice(0, left);
+        left -= items.length; shown += items.length;
+        html += `${g.path.length ? `<div class="dg-path">${g.path.map(esc).join(" <span aria-hidden=\"true\">&gt;</span> ")}</div>` : ""}${items.map(c => dgLine(c, r.added)).join("")}`;
+      }
+      const rest = r.count - shown;
+      if (rest > 0) html += `<button type="button" class="dg-more" data-act="dg-more" data-page="${esc(p.id)}">ほか ${rest} 件の変更を表示</button>`;
+      else if (open && r.count > DG_FIRST) html += `<button type="button" class="dg-more" data-act="dg-more" data-page="${esc(p.id)}">たたむ</button>`;
+      return html;
+    }
+    function dgItemHtml({ p, tl }) {
+        const b = baseOf(p), e = digestCache.get(dgKey(p, b));
+        const unread = store.isUnread(p), imp = store.isImportant(p), title = store.titleOf(p);
+        const notes = e && e.notes && e.notes.length ? e.notes.slice(0, 3).map(n => `<div class="dg-note"><span class="dg-tag">変更メモ v${n.number}</span>${esc(n.message)}${n.by ? `<span class="dg-note-by">${esc(n.by)}</span>` : ""}</div>`).join("") : "";
+        return `
+        <article class="dg-item ${unread ? "" : "read"} ${p.id === viewingId ? "viewing" : ""}" data-id="${esc(p.id)}" data-tl="${esc(tl)}" ${!e && p.kind !== "comment" ? "data-need=\"1\"" : ""}>
+          <div class="dg-head">
+            ${imp ? `<span class="prio" title="重要な更新者が更新しました">優先度：高</span>` : ""}
+            <span class="dg-time">${esc(hm(p.updatedAt))} 更新</span>
+            ${unread
+              ? `<button type="button" class="mark" data-act="mark-read" data-page="${esc(p.id)}" title="開かずに既読にする" aria-label="「${esc(title)}」を開かずに既読にする">${CHECK_SVG}</button>`
+              : `<button type="button" class="mark undo" data-act="mark-unread" data-page="${esc(p.id)}" title="未読に戻す" aria-label="「${esc(title)}」を未読に戻す"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/></svg></button>`}
+          </div>
+          <a class="dg-title" href="${esc(p.url)}" target="_blank" rel="noopener" data-page="${esc(p.id)}">${highlight(title)}</a>
+          <div class="dg-sub">${esc(p.spaceKey || "")} ・ ${highlight(store.displayName(p.editor))}${p.by && p.by.username !== p.editor.username ? ` ・ ${esc(p.by.displayName || p.by.username)}も更新` : ""} ・ ${p.kind === "comment" ? "コメント" : `${esc(b.label)} ・ v${p.version}`}</div>
+          ${notes}
+          <div class="dg-body">${dgBody(p, e)}</div>
+        </article>`;
+    }
+    function renderDigest() {
+      const list = digestPages();
+      const row = tabMode() ? currentRow(rowsOf(store.state)) : null;
+      const scope = row ? (row.cat ? row.cat.name : "未分類") : "すべてのグループ";
+      const head = `<div class="dg-top"><b>変更点</b><span>${esc(scope)}の未読 ${list.filter(x => store.isUnread(x.p)).length} 件</span><span class="spacer"></span><button type="button" class="ghost-btn" data-act="digest">グループの表示に戻る</button></div>`;
+      if (!list.length) { digestEl.innerHTML = head + `<div class="all-hidden"><b>未読のページはありません</b></div>`; return; }
+      const items = list.slice(0, 150).map(dgItemHtml).join("");
+      digestEl.innerHTML = head + `<div class="dg-list">${items}</div>` + (list.length > 150 ? `<div class="dg-msg">ほか ${list.length - 150} 件は、既読にすると順に出ます</div>` : "");
+      // 見えてきた項目から本文を読む(全部を一度に読まない)
+      if (digestIO) digestIO.disconnect();
+      const need = digestEl.querySelectorAll(".dg-item[data-need]");
+      const byId = new Map(list.map(x => [x.p.id, x.p]));
+      if ("IntersectionObserver" in window) {
+        digestIO = new IntersectionObserver(ents => ents.forEach(en => {
+          if (!en.isIntersecting) return;
+          digestIO.unobserve(en.target);
+          const p = byId.get(en.target.dataset.id);
+          if (p) loadDiff(p);
+        }), { rootMargin: "300px 0px" });
+        need.forEach(n => digestIO.observe(n));
+      } else need.forEach(n => { const p = byId.get(n.dataset.id); if (p) loadDiff(p); });
+    }
+
     function openInViewer(p, tlId, isBack) {
       const prev = viewingId;
       viewingId = p.id;
@@ -3002,7 +3385,10 @@
         if (card) card.scrollIntoView({ block: "nearest", inline: "nearest" });
       });
     }
-    boardEl.addEventListener("keydown", e => { if (viewingId && viewerObj) viewerObj.onKey(e); });
+    boardEl.addEventListener("keydown", e => {
+      if (viewingId && viewerObj) { viewerObj.onKey(e); return; }
+      if (digestOpen && e.key === "Escape" && !(e.target && e.target.matches && e.target.matches("input"))) { e.preventDefault(); setDigest(false); }
+    });
     document.addEventListener("keydown", e => { if (viewingId && viewerObj && e.key === "Escape") viewerObj.onKey(e); });
 
     // ページ名の絞り込み(全グループ共通・保存しない)。空白区切りはすべて含むものだけ
@@ -3097,7 +3483,14 @@
     // 取得の進み具合はその列と集計だけを差し替える(全体を描き直さない)
     let pendingFull = false, raf = 0;
     const pendingCols = new Set();
+    let digestDirty = false;
     function schedule(why, id) {
+      // 変更点の一覧を開いている間は、既読と設定の変化だけで描き直す(裏の取得・確認では一覧を動かさない。読んでいる最中にちらつかないように)
+      if (digestOpen) {
+        if (why === "read" || why === "state") digestDirty = true;
+        if (!raf) raf = (window.requestAnimationFrame || setTimeout)(flushRender);
+        return;
+      }
       // 保存の完了はバーの「保存できませんでした」表示だけ更新する(タイムライン全体は描き直さない)
       if (why === "saved") { if (!raf) raf = (window.requestAnimationFrame || setTimeout)(flushRender); return; }
       if (why === "read" && Array.isArray(id)) {
@@ -3123,6 +3516,12 @@
     }
     function flushRender() {
       raf = 0;
+      if (digestOpen) {
+        pendingFull = false; pendingCols.clear();
+        if (digestDirty) { digestDirty = false; render(); } else updateSummaries();
+        if (viewerObj && viewingId) viewerObj.refresh();
+        return;
+      }
       if (pendingFull) { pendingFull = false; pendingCols.clear(); render(); return; }
       pendingCols.forEach(updateCol);
       pendingCols.clear();
@@ -3180,6 +3579,8 @@
       if (bar) bar.innerHTML = barSummary();
       const hits = boardEl.querySelector('[data-sum="hits"]');
       if (hits) hits.innerHTML = hitSummary();
+      const dg = barEl.querySelector('[data-act="digest"]');
+      if (dg) { dg.setAttribute("aria-pressed", String(digestOpen)); dg.title = digestOpen ? "グループの表示に戻る(Esc)" : "未読のページの変更点を一覧で見る"; }
       const he = barEl.querySelector('[data-act="hide-empty"]');
       if (he) {
         const on = hideEmpty();
@@ -3209,6 +3610,19 @@
       if (store.error) { barEl.hidden = true; rowsEl.innerHTML = `<div class="state-msg error">読み込みできませんでした: ${esc(store.error)}</div>`; return; }
       if (!store.ready) { barEl.hidden = true; rowsEl.innerHTML = `<div class="state-msg">読み込み中…</div>`; return; }
       barEl.hidden = false;
+      rowsEl.hidden = digestOpen; digestEl.hidden = !digestOpen;
+      if (digestOpen) {
+        const sc0 = scrollParent(host), top0 = sc0 ? sc0.scrollTop : 0;
+        const hadFocus0 = !!shadow.activeElement;
+        applyStateColors(root, store.state.display);
+        if (viewerObj && viewingId) viewerObj.refresh();
+        renderDigest();
+        // 押したボタンが描き直しで消えても、フォーカスをマクロの中に残す(Confluence のショートカットを動かさない)
+        if (hadFocus0 && !shadow.activeElement) digestEl.focus({ preventScroll: true });
+        updateSummaries();
+        if (sc0 && sc0.scrollTop !== top0) sc0.scrollTop = top0;
+        return;
+      }
 
       const tls = store.state.timelines;
       const rows = rowsOf(store.state);
@@ -3402,7 +3816,7 @@
         const plain = e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
         if (p && plain && useViewer()) {
           e.preventDefault();
-          const col = a.closest(".col");
+          const col = a.closest(".col") || a.closest(".dg-item");
           openInViewer(p, col && col.dataset.tl);
           return;
         }
@@ -3415,6 +3829,9 @@
       switch (btn.dataset.act) {
         case "refresh-all": store.fetchAll(); break;   // 差分だけ(全件の取り直しは6時間ごと・設定画面から)
         case "hide-empty": store.setDisplay({ hideEmpty: !hideEmpty() }); break;
+        case "digest": setDigest(!digestOpen); break;
+        case "dg-more": { const id = btn.dataset.page; if (digestExpanded.has(id)) digestExpanded.delete(id); else digestExpanded.add(id); render(); break; }
+        case "dg-retry": { const k = btn.dataset.key; digestCache.delete(k); render(); break; }
         case "more": if (tl) showMore(tl.id); break;
         case "search-clear": setQuery(""); searchIn.focus({ preventScroll: true }); break;
         case "mark-read":
