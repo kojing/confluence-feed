@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.19.0
+ * Confluence Feed Reader  v2.20.0
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.19.0";
+  CFR.version = "2.20.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -258,6 +258,10 @@
       editorHistory: (Array.isArray(s.editorHistory) ? s.editorHistory : []).filter(e => e && e.username),
       // 検索バーの下に並べるリンク(表示名と URL)
       links: normalizeLinks(s.links),
+      // 重要な更新者: この人が更新したページのカードに「優先度：高」を付ける
+      important: (Array.isArray(s.important) ? s.important : []).filter(e => e && e.username).map(e => ({ username: String(e.username), displayName: String(e.displayName || "") })).slice(0, 100),
+      // グループに設定したことがあるスペース(グループ編集の候補に出す)
+      spaceHistory: (Array.isArray(s.spaceHistory) ? s.spaceHistory : []).filter(x => x && x.key).map(x => ({ key: String(x.key), name: String(x.name || "") })).slice(-200),
       settingsAt: typeof s.settingsAt === "number" ? s.settingsAt : 0,
       // グループの構成(カテゴリ・グループの条件)と、見え方(表示設定・列の表示・カテゴリの開閉)を別々の時刻で合わせる
       structAt: typeof s.structAt === "number" ? s.structAt : (typeof s.settingsAt === "number" ? s.settingsAt : 0),
@@ -588,9 +592,16 @@
         const d2 = await api(`/rest/prototype/1/search/user.json?query=${encodeURIComponent(q)}&max-results=20`);
         return pick((d2.result || []).map(u => ({ username: u.username, displayName: u.title || u.displayName || u.username })));
       },
+      // スペースの一覧(検索の候補)。多い Confluence でもページ送りで集める(最大 2000)
       async listSpaces() {
-        const d = await api("/rest/api/space?limit=200&type=global");
-        return (d.results || []).map(s => ({ key: s.key, name: s.name }));
+        const out = [];
+        for (let start = 0; start < 2000; start += 200) {
+          const d = await api(`/rest/api/space?limit=200&start=${start}&type=global`);
+          const got = (d.results || []).map(s => ({ key: s.key, name: s.name }));
+          out.push.apply(out, got);
+          if (got.length < 200 || !(d._links && d._links.next)) break;
+        }
+        return out;
       },
       // 最近更新されたページから、編集者とラベルの候補を作る(Server/DC には全ユーザー・全ラベル一覧の公開APIがないため)
       async listEditors(o) {
@@ -752,7 +763,7 @@
     maxChars: 30000                                    // 1つ 32KB の上限に対する安全な大きさ
   };
   const shardOf = id => { let h = 0; const t = String(id); for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0; return h % SPLIT.shards; };
-  const settingsOf = st => ({ categories: st.categories, timelines: st.timelines, editorHistory: (st.editorHistory || []).slice(-PROP.maxEditors), links: st.links || [], display: st.display, settingsAt: st.settingsAt || 0, structAt: st.structAt || 0, viewAt: st.viewAt || 0 });
+  const settingsOf = st => ({ categories: st.categories, timelines: st.timelines, editorHistory: (st.editorHistory || []).slice(-PROP.maxEditors), links: st.links || [], important: st.important || [], spaceHistory: st.spaceHistory || [], display: st.display, settingsAt: st.settingsAt || 0, structAt: st.structAt || 0, viewAt: st.viewAt || 0 });
   // 設定を持たない(合わせるときに必ず負ける)形
   const noSettings = st => Object.assign({}, settingsOf(st), { settingsAt: 0, structAt: 0, viewAt: 0 });
   // 構成: カテゴリ(名前と並び)・グループの条件と並び・編集者の履歴
@@ -760,7 +771,9 @@
     c: st.categories.map(c => [c.id, c.name]),
     t: st.timelines.map(t => { const o = Object.assign({}, t); delete o.view; delete o.unreadOnly; return o; }),
     e: (st.editorHistory || []).slice(-PROP.maxEditors),
-    l: st.links || []
+    l: st.links || [],
+    i: st.important || [],
+    h: st.spaceHistory || []
   });
   // 見え方: 表示設定・列ごとの表示(未読/新規/更新/すべて)・カテゴリの開閉(タイムライン側で変えるもの)
   const viewSig = st => JSON.stringify({
@@ -787,7 +800,7 @@
     return normalizeState({
       categories: sb.categories.map(c => vCat.has(c.id) ? Object.assign({}, c, { collapsed: vCat.get(c.id).collapsed }) : c),
       timelines: sb.timelines.map(t => vTl.has(t.id) ? Object.assign({}, t, { view: vTl.get(t.id).view, unreadOnly: vTl.get(t.id).unreadOnly }) : t),
-      editorHistory: sb.editorHistory, links: sb.links, display: vb.display,
+      editorHistory: sb.editorHistory, links: sb.links, important: sb.important, spaceHistory: sb.spaceHistory, display: vb.display,
       structAt: sA(sb), viewAt: vA(vb), settingsAt: Math.max(sA(sb), vA(vb)),
       read: mergeRead(theirs.read, mine.read)
     });
@@ -807,7 +820,7 @@
     const s = {
       source, opts,
       ready: false, error: null, user: null,
-      state: { categories: [], timelines: [], read: {}, editorHistory: [], links: [], display: { height: null, width: null, limit: null, max: null, theme: null, hideEmpty: false, openIn: null, unreadColor: null, updatedColor: null } }, version: null,
+      state: { categories: [], timelines: [], read: {}, editorHistory: [], links: [], important: [], spaceHistory: [], display: { height: null, width: null, limit: null, max: null, theme: null, hideEmpty: false, openIn: null, unreadColor: null, updatedColor: null } }, version: null,
       cache: {}, errors: {}, loading: {}, fetchedAt: null, fromCache: false,
       spaces: [], editors: [], labels: [], saveError: null
     };
@@ -1264,6 +1277,30 @@
       s.state.categories = list;
       s.state.timelines = s.state.timelines.map(t => (t.categoryId && !ids.has(t.categoryId)) ? Object.assign({}, t, { categoryId: null }) : t);
       scheduleSave(); emit("state");
+    };
+
+    // 重要な更新者(構成として同期する)
+    s.setImportant = (list) => {
+      s.state.important = list.filter(e => e && e.username).map(e => ({ username: e.username, displayName: e.displayName || "" }));
+      scheduleSave(); emit("state");
+    };
+    // 最後に更新した人か、グループで指定した人の期間内の更新が重要な更新者なら true
+    s.isImportant = p => {
+      const imp = s.state.important;
+      if (!imp || !imp.length || !p) return false;
+      return imp.some(e => e.username === (p.editor && p.editor.username) || (p.by && e.username === p.by.username));
+    };
+    // グループに設定したスペースを覚える(名前が分かれば更新する)
+    s.rememberSpaces = (keys) => {
+      const hist = s.state.spaceHistory.slice();
+      let changed = false;
+      keys.forEach(k => {
+        const sp = (s.spaces || []).find(x => x.key === k), name = sp ? sp.name : "";
+        const i = hist.findIndex(x => x.key === k);
+        if (i < 0) { hist.push({ key: k, name }); changed = true; }
+        else if (name && hist[i].name !== name) { hist[i] = { key: k, name }; changed = true; }
+      });
+      if (changed) { s.state.spaceHistory = hist.slice(-200); scheduleSave(); }
     };
 
     // 検索バーの下のリンク一覧の差し替え(構成として同期する)
@@ -1959,6 +1996,10 @@
   .home-links { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: -2px; min-width: 0; }
   .home-links[hidden] { display: none; }
   .card .meta.by { margin-top: 2px; color: var(--accent); }
+  .card .prio { display: block; width: fit-content; margin: 0 0 5px; font-size: 10.5px; font-weight: 700; line-height: 1; padding: 4px 8px; border-radius: 999px; color: var(--danger, #d93025); background: color-mix(in srgb, var(--danger, #d93025) 14%, transparent); }
+  .imp-chip { display: inline-flex; align-items: center; gap: 4px; padding-right: 4px; cursor: default; }
+  .imp-x { border: none; background: transparent; color: var(--text-faint); font-size: 14px; line-height: 1; padding: 0 4px; border-radius: 50%; cursor: pointer; }
+  .imp-x:hover { color: var(--danger, #d93025); background: var(--line-soft); }
   .card .meta.by svg { width: 11px; height: 11px; flex-shrink: 0; align-self: center; }
   /* 目立つボタン: アクセント色の淡い塗り+太字。押すと濃い塗りに(transform は使わない。文字がにじむため) */
   .home-link { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; font-size: 12.5px; font-weight: 700; line-height: 1.4; color: var(--accent); text-decoration: none; padding: 6px 12px 6px 10px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: var(--r-sm, 6px); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); white-space: nowrap; box-shadow: 0 1px 2px rgba(15,23,42,.08); transition: background-color .15s, color .15s, border-color .15s, box-shadow .15s; }
@@ -2822,9 +2863,9 @@
     };
     const colHeight = () => store.state.display.height || opts.heightAttr || fitHeight();
     // ---- 大カテゴリのタブ ----
-    const TAB_KEY = `cfr-tab:${location.origin}|${opts.profile}`;
+    // 選んだタブは覚えない(ページを開くたびに、押せる最初のタブから)。以前の版が残した記録は消す
     let activeRow = null, tabsChosen = false;
-    try { activeRow = localStorage.getItem(TAB_KEY); } catch (e) { activeRow = null; }
+    try { localStorage.removeItem(`cfr-tab:${location.origin}|${opts.profile}`); } catch (e) { /* 使えない環境 */ }
     store.focusRow = activeRow;
     const rowIdOf = r => r.cat ? r.cat.id : "__loose__";
     const tabMode = () => rowsOf(store.state).length > 1;
@@ -2848,7 +2889,6 @@
     }
     function selectRow(id) {
       activeRow = id; tabsChosen = true;
-      try { localStorage.setItem(TAB_KEY, id); } catch (e) { /* 使えない環境 */ }
       store.focusRow = id;
       render();
     }
@@ -3329,10 +3369,12 @@
       const enter = !quiet && !seenCards.has(seenKey);
       seenCards.add(seenKey);
       const ver = upd ? `<span class="chip upd" title="前に読んだ版 → 現在の版">v${r.v}→v${p.version}</span>` : isComment ? "" : `<span class="num">v${p.version}</span>`;
+      const imp = store.isImportant(p);
       return `
-        <article class="card ${cls} ${isComment ? "comment" : ""} ${enter ? "enter" : ""} ${p.id === viewingId ? "viewing" : ""}" data-id="${esc(p.id)}">
+        <article class="card ${cls} ${isComment ? "comment" : ""} ${imp ? "important" : ""} ${enter ? "enter" : ""} ${p.id === viewingId ? "viewing" : ""}" data-id="${esc(p.id)}">
           <span class="dot" aria-hidden="true"></span>
           <div style="min-width:0">
+            ${imp ? `<span class="prio" title="重要な更新者が更新しました">優先度：高</span>` : ""}
             ${isComment ? `<span class="kind-ic comment" title="コメント" role="img" aria-label="コメント">${COMMENT_SVG}</span>` : ""}
             ${store.source.demo
               ? `<a href="#page-${esc(p.id)}" data-page="${esc(p.id)}">${highlight(title)}</a>`
@@ -3722,12 +3764,13 @@
       const d = draft;
       const isNew = selectedId === "__new__";
       const k = kindOf(d);
-      const knownSpaces = uniq(store.spaces.map(s => s.key).concat(d.spaces));
+      // 候補は「グループに設定したことがあるスペース」と、いま選んでいるスペースだけ。ほかは検索で足す
+      const knownSpaces = uniq(store.state.spaceHistory.map(x => x.key).concat(store.state.timelines.flatMap(t => t.spaces || []), d.spaces));
       // 候補チップ: これまでにグループへ追加したことがある人 + 今のグループの編集者
       const knownEditors = uniq(store.state.editorHistory.map(e => e.username)
         .concat(...store.state.timelines.map(t => t.editors))
         .concat(d.editors));
-      const spaceName = key => { const s = store.spaces.find(x => x.key === key); return s ? s.name : ""; };
+      const spaceName = key => { const s = store.spaces.find(x => x.key === key) || store.state.spaceHistory.find(x => x.key === key); return s ? s.name : ""; };
 
       let pv;
       if (preview.loading) pv = `<div class="head">プレビューを読み込み中…</div>`;
@@ -3783,10 +3826,11 @@
             <button type="button" class="opt" data-act="space-all" aria-pressed="${!d.spaces.length}">すべてのスペース</button>
             ${knownSpaces.map(key => `<button type="button" class="opt" data-act="space" data-v="${esc(key)}" aria-pressed="${d.spaces.includes(key)}">${esc(key)}${spaceName(key) ? `<span class="sub">${esc(spaceName(key))}</span>` : ""}</button>`).join("")}
           </div>
-          <div class="add-row">
-            <input id="cfr-space-in" class="text" placeholder="一覧にないスペースキーを追加(例: TEAMX)">
-            <button type="button" data-act="space-add">追加</button>
+          <div class="user-search">
+            <input id="cfr-space-q" class="text" type="search" autocomplete="off" placeholder="スペースを名前・キーで検索して追加" value="${esc(spaceQ)}" aria-describedby="cfr-space-help">
+            <div class="user-results space-results" role="listbox" aria-label="スペースの検索結果">${spaceResultsHtml()}</div>
           </div>
+          <span class="help" id="cfr-space-help">上の候補は、これまでにグループへ設定したことがあるスペースです。新しいスペースは検索して追加してください。見つからないときはスペースキーを入力して Enter で追加します</span>
         </div>
 
         <div class="field">
@@ -3896,9 +3940,73 @@
       }).join("");
     }
 
+    // ---- スペース検索(読み込んだスペース一覧から名前・キーで絞る) ----
+    let spaceQ = "";
+    function spaceHits(q) {
+      const t = q.trim().toLowerCase();
+      if (!t) return [];
+      return (store.spaces || []).filter(x => x.key.toLowerCase().includes(t) || (x.name || "").toLowerCase().includes(t))
+        .sort((a, b) => (a.key.toLowerCase() === t ? -1 : 0) - (b.key.toLowerCase() === t ? -1 : 0) || (a.key.toLowerCase().startsWith(t) ? -1 : 0) - (b.key.toLowerCase().startsWith(t) ? -1 : 0))
+        .slice(0, 20);
+    }
+    function spaceResultsHtml() {
+      if (!spaceQ.trim()) return "";
+      const hits = spaceHits(spaceQ);
+      if (!hits.length) return `<div class="ur-msg">${(store.spaces || []).length ? "見つかりませんでした" : "スペースの一覧を読み込めていません"}。Enter で「${esc(spaceQ.trim().toUpperCase())}」をスペースキーとして追加します</div>`;
+      return hits.map(x => {
+        const on = draft && draft.spaces.includes(x.key);
+        return `<button type="button" class="ur-item" role="option" aria-selected="${on}" data-act="space-pick" data-v="${esc(x.key)}"><span class="ur-name">${esc(x.name || x.key)}</span><span class="ur-id">${esc(x.key)}</span>${on ? `<span class="ur-on">追加済み</span>` : ""}</button>`;
+      }).join("");
+    }
+    function refreshSpaceResults() {
+      const box = wrap.querySelector(".space-results");
+      if (box) box.innerHTML = spaceResultsHtml();
+    }
+
     function refreshUserResults() {
       const box = wrap.querySelector(".user-results");
       if (box) box.innerHTML = userResultsHtml();
+    }
+
+    // ---- 重要な更新者の検索 ----
+    let impSearch = { q: "", loading: false, results: [], error: null, seq: 0 }, impTimer = null;
+    function impResultsHtml() {
+      const u = impSearch;
+      if (!u.q.trim()) return "";
+      if (u.loading) return `<div class="ur-msg">検索中…</div>`;
+      if (u.error) return `<div class="ur-msg err">${esc(u.error)}</div>`;
+      if (!u.results.length) return `<div class="ur-msg">見つかりませんでした。Enter で「${esc(u.q.trim())}」を ID として追加します</div>`;
+      const cur = new Set((store.state.important || []).map(e => e.username));
+      return u.results.map(r => `<button type="button" class="ur-item" role="option" aria-selected="${cur.has(r.username)}" data-act="imp-pick" data-v="${esc(r.username)}" data-name="${esc(r.displayName)}"><span class="ur-name">${esc(r.displayName)}</span><span class="ur-id">${esc(r.username)}</span>${cur.has(r.username) ? `<span class="ur-on">追加済み</span>` : ""}</button>`).join("");
+    }
+    function refreshImpResults() { const box = wrap.querySelector(".imp-results"); if (box) box.innerHTML = impResultsHtml(); }
+    function runImpSearch(q) {
+      clearTimeout(impTimer);
+      impSearch.q = q;
+      if (!q.trim()) { impSearch.loading = false; impSearch.results = []; impSearch.error = null; refreshImpResults(); return; }
+      impSearch.loading = true; impSearch.error = null; refreshImpResults();
+      const seq = ++impSearch.seq;
+      impTimer = setTimeout(async () => {
+        try {
+          const list = await store.searchUsers(q.trim());
+          if (seq !== impSearch.seq) return;
+          impSearch.results = list; impSearch.loading = false;
+        } catch (e) {
+          if (seq !== impSearch.seq) return;
+          impSearch.loading = false; impSearch.error = `検索できませんでした: ${e.message}`;
+        }
+        refreshImpResults();
+      }, 300);
+    }
+    function addImportant(username, displayName) {
+      if (!username) return;
+      const cur = store.state.important || [];
+      if (cur.some(e => e.username === username)) { toast("追加済みです"); return; }
+      store.setImportant(cur.concat({ username, displayName: displayName && displayName !== username ? displayName : "" }));
+      store.rememberEditors([{ username, displayName: displayName || "" }]);
+      impSearch = { q: "", loading: false, results: [], error: null, seq: impSearch.seq + 1 };
+      toast(`「${displayName || username}」を重要な更新者にしました`);
+      setTimeout(() => { const n = wrap.querySelector("#cfr-imp-q"); if (n) n.focus({ preventScroll: true }); }, 0);
     }
 
     function runUserSearch(q) {
@@ -3960,7 +4068,19 @@
             </span>
             <button type="button" class="danger" data-act="link-delete" data-id="${esc(l.id)}">削除</button>
           </div>`).join("");
+      const imp = store.state.important || [];
       return `
+        <div class="field">
+          <span class="lab">重要な更新者</span>
+          <div class="chips" role="group" aria-label="重要な更新者">
+            ${imp.map(e => `<span class="opt on imp-chip">${esc(e.displayName || store.nameOf(e.username))}<span class="sub">${esc(e.username)}</span><button type="button" class="imp-x" data-act="imp-remove" data-v="${esc(e.username)}" aria-label="${esc(e.displayName || e.username)}を外す" title="外す">×</button></span>`).join("") || `<span class="cat-empty">まだいません。下から検索して追加してください。</span>`}
+          </div>
+          <div class="user-search">
+            <input id="cfr-imp-q" class="text" type="search" autocomplete="off" placeholder="Confluence のユーザーを名前・IDで検索" value="${esc(impSearch.q)}">
+            <div class="user-results imp-results" role="listbox" aria-label="検索結果">${impResultsHtml()}</div>
+          </div>
+          <span class="help">この人が更新したページ(グループで指定した人の更新として出ているものも含みます)のカードに「優先度：高」を付けます。ほかの PC にも同期されます。</span>
+        </div>
         <div class="field">
           <span class="lab">リンク</span>
           <div class="link-list">${linkRows || `<div class="cat-empty">まだリンクがありません。下から追加してください。</div>`}</div>
@@ -4190,6 +4310,13 @@
         toast(`グループの高さを「${heightLabel(v)}」にしました`);
         return;
       }
+      if (act === "imp-pick") { addImportant(btn.dataset.v, btn.dataset.name); return; }
+      if (act === "imp-remove") {
+        const cur = store.state.important || [], gone = cur.find(e => e.username === btn.dataset.v);
+        store.setImportant(cur.filter(e => e.username !== btn.dataset.v));
+        if (gone) toast(`「${gone.displayName || gone.username}」を外しました`, () => store.setImportant((store.state.important || []).concat(gone)));
+        return;
+      }
       if (act.indexOf("link-") === 0) {
         const links = (store.state.links || []).slice();
         const id = btn.dataset.id, i = links.findIndex(l => l.id === id);
@@ -4262,11 +4389,11 @@
       switch (act) {
         case "space-all": draft.spaces = []; touch(); break;
         case "space": draft.spaces = toggleIn(draft.spaces, btn.dataset.v); touch(); break;
-        case "space-add": {
-          const inp = wrap.querySelector("#cfr-space-in");
-          const vals = splitList(inp.value).map(v => v.toUpperCase());
-          if (!vals.length) { toast("スペースキーを入力してください"); return; }
-          draft.spaces = uniq(draft.spaces.concat(vals)); touch(); break;
+        case "space-pick": {
+          if (!draft.spaces.includes(btn.dataset.v)) draft.spaces = draft.spaces.concat(btn.dataset.v);
+          spaceQ = ""; touch();
+          setTimeout(() => { const n = wrap.querySelector("#cfr-space-q"); if (n) n.focus({ preventScroll: true }); }, 0);
+          break;
         }
         case "editor-all": draft.editors = []; touch(); break;
         case "editor": draft.editors = toggleIn(draft.editors, btn.dataset.v); touch(); break;
@@ -4287,6 +4414,7 @@
           const isNew = selectedId === "__new__";
           const list = isNew ? tls.concat(tl) : tls.map(t => t.id === tl.id ? tl : t);
           store.rememberEditors(tl.editors.map(u => ({ username: u, displayName: (tl.editorNames && tl.editorNames[u]) || store.nameOf(u) })));
+          store.rememberSpaces(tl.spaces || []);
           store.setTimelines(list, [tl.id]);
           selectedId = tl.id; draft = JSON.parse(JSON.stringify(tl)); dirty = false; justSaved = true;
           toast(isNew ? `「${tl.name}」を追加しました` : `「${tl.name}」を保存しました`);
@@ -4312,7 +4440,20 @@
 
     wrap.addEventListener("keydown", e => {
       if (e.target.matches(".tl-item") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.target.click(); }
-      if (e.key === "Enter" && e.target.id === "cfr-space-in") { e.preventDefault(); wrap.querySelector('[data-act="space-add"]').click(); }
+      if (e.target.id === "cfr-space-q" && draft) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (e.isComposing) return;
+          const hits = spaceHits(spaceQ), t = spaceQ.trim();
+          if (!t) return;
+          // 一致が1件だけ、またはキーが完全に一致すればそれを、なければ入力をスペースキーとして足す
+          const exact = hits.find(x => x.key.toLowerCase() === t.toLowerCase());
+          const keys = exact ? [exact.key] : hits.length === 1 ? [hits[0].key] : splitList(t).map(v => v.toUpperCase());
+          draft.spaces = uniq(draft.spaces.concat(keys)); spaceQ = ""; touch();
+          setTimeout(() => { const n = wrap.querySelector("#cfr-space-q"); if (n) n.focus({ preventScroll: true }); }, 0);
+        } else if (e.key === "ArrowDown") { const f = wrap.querySelector(".space-results .ur-item"); if (f) { e.preventDefault(); f.focus({ preventScroll: true }); } }
+        else if (e.key === "Escape") { spaceQ = ""; e.target.value = ""; refreshSpaceResults(); }
+      }
       if (e.target.id === "cfr-user-q") {
         if (e.key === "Enter") {
           e.preventDefault();
@@ -4336,6 +4477,15 @@
       if (e.key === "Enter" && e.target.id === "cfr-l-custom") { e.preventDefault(); wrap.querySelector('[data-act="l-custom"]').click(); }
       if (e.key === "Enter" && e.target.id === "cfr-m-custom") { e.preventDefault(); wrap.querySelector('[data-act="m-custom"]').click(); }
       if (e.key === "Enter" && e.target.id === "cfr-w-custom") { e.preventDefault(); wrap.querySelector('[data-act="w-custom"]').click(); }
+      if (e.target.id === "cfr-imp-q") {
+        if (e.key === "Enter" && !e.isComposing) {
+          e.preventDefault();
+          const t = impSearch.q.trim();
+          if (!t) return;
+          const r = impSearch.results.length === 1 ? impSearch.results[0] : impSearch.results.find(x => x.username === t);
+          if (r) addImportant(r.username, r.displayName); else if (!impSearch.loading && !impSearch.results.length) addImportant(t, "");
+        } else if (e.key === "ArrowDown") { const f = wrap.querySelector(".imp-results .ur-item"); if (f) { e.preventDefault(); f.focus({ preventScroll: true }); } }
+      }
       if (e.key === "Enter" && (e.target.id === "cfr-link-text" || e.target.id === "cfr-link-url")) { e.preventDefault(); wrap.querySelector('[data-act="link-add"]').click(); }
       if (e.key === "Enter" && (e.target.dataset.linkText || e.target.dataset.linkUrl)) { e.preventDefault(); e.target.blur(); }
       if (e.key === "Enter" && e.target.id === "cfr-cat-new") { e.preventDefault(); wrap.querySelector('[data-act="cat-add"]').click(); }
@@ -4345,6 +4495,8 @@
 
     wrap.addEventListener("input", e => {
       if (e.target.id === "cfr-user-q") { runUserSearch(e.target.value); return; }
+      if (e.target.id === "cfr-space-q") { spaceQ = e.target.value; refreshSpaceResults(); return; }
+      if (e.target.id === "cfr-imp-q") { runImpSearch(e.target.value); return; }
       if (!draft) return;
       if (e.target.dataset.field === "name") { draft.name = e.target.value; dirty = true; justSaved = false; updateDirtyOnly(); }
     });

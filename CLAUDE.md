@@ -1,6 +1,6 @@
 # Confluence Feed Reader — 開発用プロンプト
 
-このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.19.0**。
+このファイルは、このリポジトリに機能を足す・直すときに最初に読む前提知識です(Claude Code はリポジトリを開くと自動で読み込みます)。人が読んでも分かるように書いています。現在の版は **v2.20.0**。
 
 ---
 
@@ -69,6 +69,8 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
                  view:"unread"|"new"|"updated"|"all", unreadOnly, editorNames{} }],
   read:       { "<pageId>": { v:<既読時の版。0 は未読に戻した記録>, t:<操作時刻ms> } },
   editorHistory: [{ username, displayName }],
+  important:  [{ username, displayName }],   // 重要な更新者(構成)。最終更新者か p.by が当てはまるカードに「優先度：高」(store.isImportant)
+  spaceHistory: [{ key, name }],             // グループに設定したことがあるスペース(構成)。編集画面の候補。ほかは検索(spaceHits)で足す
   links:      [{ id, text, url }],   // 検索バーの下のリンク(構成。normalizeLinks で http(s) と / 始まりだけ許す。30 個まで)
   display:    { height, width, limit, max, theme, hideEmpty, openIn, unreadColor, updatedColor },  // null は既定
   settingsAt, structAt, viewAt   // 設定の変更時刻(下の「設定の合わせ方」)
@@ -77,7 +79,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
 
 - **未読**: `read[id]` がない、または `read[id].v < ページの版`。**更新**: 既読にしたあと版が上がったもの(`isUpdated`)
 - 既読はページ単位で全グループ共通。同じページが複数のグループに出ていれば、どこで既読にしても全部で既読
-- **設定の合わせ方**: 「構成」(カテゴリ名と並び・グループの条件・editorHistory・links)と「見え方」(display・列の view・カテゴリの collapsed)を `structSig` / `viewSig` で別々に比べ、それぞれ `structAt` / `viewAt` の新しい方を残す。表示を切り替えただけのタブが、古い構成で上書きしないため
+- **設定の合わせ方**: 「構成」(カテゴリ名と並び・グループの条件・editorHistory・links・important・spaceHistory)と「見え方」(display・列の view・カテゴリの collapsed)を `structSig` / `viewSig` で別々に比べ、それぞれ `structAt` / `viewAt` の新しい方を残す。表示を切り替えただけのタブが、古い構成で上書きしないため
 - **状態に項目を足すとき**: `normalizeState`(既定値と検証)→ 構成か見え方かを決めて `structSig` か `viewSig` に入れる → 個別の合わせ方が要るなら `mergeStates` → `settingsOf`(同期ページへ送る形)に含まれるか確認
 
 ---
@@ -133,7 +135,7 @@ Confluence 上のページ構成(利用者側): JS置き場ページ(`feed-reade
   - `saved` は上部バーの集計(`updateSummaries`)だけ
 - `render()` は列の縦横スクロール位置とページのスクロール位置を保って描き直す
 - 列のカードは最初 `CHUNK`(40)件だけ描き、列を下へスクロールしたら足す(`showMore`)
-- **タブ**: `tabMode()` = 行(カテゴリ)が2つ以上。選んだタブは `localStorage cfr-tab:<origin>|<profile>`。「既読のグループを隠す」がオンで未読の列がないカテゴリのタブは押せない(`rowEnabled`)
+- **タブ**: `tabMode()` = 行(カテゴリ)が2つ以上。選んだタブは覚えない(開くたびに押せる最初のタブ。利用者の指示)。「既読のグループを隠す」がオンで未読の列がないカテゴリのタブは押せない(`rowEnabled`)
 - **列の高さ**: 設定 → `data-height` → 画面に合わせる(`fitHeight`。リサイズで追従)
 - **固定バー**: `position: sticky` ではなく、上端を越えたら JS で `fixed` にする(Confluence 側の overflow 対策)。位置・幅は整数 px
 - **スクロール**: 列の上では縦は列の中だけ。列がスクロールしないときはページへ。横は大カテゴリの行を動かす。列スクロール中はカードのホバーを止める(`.col.scrolling`)
