@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.24.1
+ * Confluence Feed Reader  v2.24.2
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.24.1";
+  CFR.version = "2.24.2";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -257,34 +257,69 @@
       return String(t || "").split(/\n+/).flatMap(line => line.replace(/([。！？!?])\s*/g, "$1\u0000").split("\u0000")).map(x => x.trim()).filter(Boolean);
     },
     key: u => u.k + "\u0001" + u.t.normalize("NFKC").replace(/\s+/g, " "),
-    // 2つの列の差(同じもの・消えたもの・増えたもの)。共通の頭と尻を除いてから LCS
-    seq(a, b, eq) {
-      eq = eq || ((x, y) => x === y);
-      let s = 0;
-      while (s < a.length && s < b.length && eq(a[s], b[s])) s++;
-      let ea = a.length, eb = b.length;
-      while (ea > s && eb > s && eq(a[ea - 1], b[eb - 1])) { ea--; eb--; }
+    // 2つの列の差(同じもの・消えたもの・増えたもの)。並びは [{op:"="|"-"|"+", a, b}]
+    // 長いページでも重くならないよう、共通の頭と尻を除き、両方に1回だけ出てくる文を目印にして区切り(patience diff)、
+    // 区切った小さな範囲だけを LCS で比べる(以前は全体を LCS にしていて、長い仕様書で 10 秒以上止まっていた)
+    seq(a, b) {
       const ops = [];
-      for (let i = 0; i < s; i++) ops.push({ op: "=", a: i, b: i });
-      const n = ea - s, m = eb - s;
-      if (n && m && n * m <= 4e6) {
-        const W = m + 1, L = new Int32Array((n + 1) * W);
-        for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
-          L[i * W + j] = eq(a[s + i], b[s + j]) ? L[(i + 1) * W + j + 1] + 1 : Math.max(L[(i + 1) * W + j], L[i * W + j + 1]);
-        let i = 0, j = 0;
-        while (i < n && j < m) {
-          if (eq(a[s + i], b[s + j])) { ops.push({ op: "=", a: s + i, b: s + j }); i++; j++; }
-          else if (L[(i + 1) * W + j] >= L[i * W + j + 1]) { ops.push({ op: "-", a: s + i }); i++; }
-          else { ops.push({ op: "+", b: s + j }); j++; }
-        }
-        for (; i < n; i++) ops.push({ op: "-", a: s + i });
-        for (; j < m; j++) ops.push({ op: "+", b: s + j });
-      } else {
-        for (let i = 0; i < n; i++) ops.push({ op: "-", a: s + i });
-        for (let j = 0; j < m; j++) ops.push({ op: "+", b: s + j });
-      }
-      for (let i = ea, j = eb; i < a.length; i++, j++) ops.push({ op: "=", a: i, b: j });
+      DIFF._seq(a, 0, a.length, b, 0, b.length, ops, 0);
       return ops;
+    },
+    _seq(a, a0, a1, b, b0, b1, ops, depth) {
+      while (a0 < a1 && b0 < b1 && a[a0] === b[b0]) { ops.push({ op: "=", a: a0, b: b0 }); a0++; b0++; }
+      const tail = [];
+      while (a1 > a0 && b1 > b0 && a[a1 - 1] === b[b1 - 1]) { a1--; b1--; tail.push({ op: "=", a: a1, b: b1 }); }
+      const n = a1 - a0, m = b1 - b0;
+      if (!n || !m) {
+        for (let i = a0; i < a1; i++) ops.push({ op: "-", a: i });
+        for (let j = b0; j < b1; j++) ops.push({ op: "+", b: j });
+      } else if (n * m <= 250000 || depth > 40) {
+        DIFF._lcs(a, a0, a1, b, b0, b1, ops);
+      } else {
+        // 両方に1回だけ出てくるものを目印に、順番が崩れない最長の並び(LIS)を取る
+        const ca = new Map(), cb = new Map();
+        for (let i = a0; i < a1; i++) { const x = ca.get(a[i]); ca.set(a[i], x ? { n: x.n + 1, i } : { n: 1, i }); }
+        for (let j = b0; j < b1; j++) { const x = cb.get(b[j]); cb.set(b[j], x ? { n: x.n + 1, j } : { n: 1, j }); }
+        const pairs = [];
+        for (let j = b0; j < b1; j++) { const y = cb.get(b[j]), x = ca.get(b[j]); if (y.n === 1 && x && x.n === 1) pairs.push([x.i, j]); }
+        const anchors = DIFF._lis(pairs);
+        if (!anchors.length) {
+          // 目印がない(ほぼ全部が書き換わった)ときは、小さければ LCS、大きければ消えた/増えたとして扱う
+          if (n * m <= 4e6) DIFF._lcs(a, a0, a1, b, b0, b1, ops);
+          else { for (let i = a0; i < a1; i++) ops.push({ op: "-", a: i }); for (let j = b0; j < b1; j++) ops.push({ op: "+", b: j }); }
+        } else {
+          let pa = a0, pb = b0;
+          anchors.forEach(([i, j]) => { DIFF._seq(a, pa, i, b, pb, j, ops, depth + 1); ops.push({ op: "=", a: i, b: j }); pa = i + 1; pb = j + 1; });
+          DIFF._seq(a, pa, a1, b, pb, b1, ops, depth + 1);
+        }
+      }
+      for (let k = tail.length - 1; k >= 0; k--) ops.push(tail[k]);
+    },
+    _lcs(a, a0, a1, b, b0, b1, ops) {
+      const n = a1 - a0, m = b1 - b0, W = m + 1, L = new Int32Array((n + 1) * W);
+      for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+        L[i * W + j] = a[a0 + i] === b[b0 + j] ? L[(i + 1) * W + j + 1] + 1 : Math.max(L[(i + 1) * W + j], L[i * W + j + 1]);
+      let i = 0, j = 0;
+      while (i < n && j < m) {
+        if (a[a0 + i] === b[b0 + j]) { ops.push({ op: "=", a: a0 + i, b: b0 + j }); i++; j++; }
+        else if (L[(i + 1) * W + j] >= L[i * W + j + 1]) { ops.push({ op: "-", a: a0 + i }); i++; }
+        else { ops.push({ op: "+", b: b0 + j }); j++; }
+      }
+      for (; i < n; i++) ops.push({ op: "-", a: a0 + i });
+      for (; j < m; j++) ops.push({ op: "+", b: b0 + j });
+    },
+    // [i, j] の組(j の昇順)から、i も昇順になる最長の並び
+    _lis(pairs) {
+      const tails = [], prev = new Array(pairs.length);
+      pairs.forEach((p, k) => {
+        let lo = 0, hi = tails.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (pairs[tails[mid]][0] < p[0]) lo = mid + 1; else hi = mid; }
+        prev[k] = lo > 0 ? tails[lo - 1] : -1;
+        tails[lo] = k;
+      });
+      const out = [];
+      for (let k = tails.length ? tails[tails.length - 1] : -1; k >= 0; k = prev[k]) out.push(pairs[k]);
+      return out.reverse();
     },
     // 文の中の差は「語」の単位で(数字や英単語は丸ごと、日本語は1文字ずつ)
     tokens: t => String(t).match(/[A-Za-z0-9_.,%+\-]+|\s+|[\s\S]/gu) || [],
@@ -296,8 +331,18 @@
       DIFF.seq(ta, tb).forEach(o => o.op === "=" ? add("=", ta[o.a]) : o.op === "-" ? add("-", ta[o.a]) : add("+", tb[o.b]));
       return segs;
     },
+    _bg: new Map(),
     similar(a, b) {
-      const bg = t => { const s = t.normalize("NFKC"), m = new Map(); for (let i = 0; i < s.length - 1; i++) { const g = s.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); } return m; };
+      // 2文字の組の重なり(同じ文を何度も比べるので組は覚えておく。覚えすぎないよう 5000 文で捨てる)
+      const bg = t => {
+        let m = DIFF._bg.get(t);
+        if (m) return m;
+        const s = t.normalize("NFKC"); m = new Map();
+        for (let i = 0; i < s.length - 1; i++) { const g = s.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); }
+        if (DIFF._bg.size > 5000) DIFF._bg.clear();
+        DIFF._bg.set(t, m);
+        return m;
+      };
       if (a.length < 3 || b.length < 3) return a === b ? 1 : 0;
       const A = bg(a), B = bg(b);
       let hit = 0, na = 0, nb = 0;
@@ -311,22 +356,29 @@
       const ka = A.map(DIFF.key), kb = B.map(DIFF.key);
       const ops = DIFF.seq(ka, kb);
       const changes = [];
-      let run = [];
+      let run = [], nMod = 0;
       const flush = () => {
         if (!run.length) return;
         const dels = run.filter(o => o.op === "-"), ins = run.filter(o => o.op === "+");
         const used = new Set(), pairOf = new Map();
         // 同じ場所で1文消えて1文増えたなら、書き換えとみなす
         if (dels.length === 1 && ins.length === 1 && A[dels[0].a].k === B[ins[0].b].k) { used.add(0); pairOf.set(0, dels[0]); }
-        else dels.forEach(d => {
-          let best = -1, bs = 0.45;
-          ins.forEach((x, j) => { if (used.has(j) || A[d.a].k !== B[x.b].k) return; const sc = DIFF.similar(A[d.a].t, B[x.b].t); if (sc > bs) { bs = sc; best = j; } });
-          if (best >= 0) { used.add(best); pairOf.set(best, d); }
-        });
-        dels.forEach(d => { if (![...pairOf.values()].includes(d)) changes.push({ type: "del", k: A[d.a].k, old: A[d.a].t, path: A[d.a].path }); });
+        else {
+          // 大きなまとまりでは、近くの(前後 8 件の)文とだけ組にする(全部の組み合わせを比べると重い)
+          const wide = dels.length * ins.length > 400;
+          dels.forEach((d, di) => {
+            let best = -1, bs = 0.45;
+            const from = wide ? Math.max(0, Math.round(di * ins.length / dels.length) - 8) : 0, to = wide ? Math.min(ins.length, from + 17) : ins.length;
+            for (let j = from; j < to; j++) { const x = ins[j]; if (used.has(j) || A[d.a].k !== B[x.b].k) continue; const sc = DIFF.similar(A[d.a].t, B[x.b].t); if (sc > bs) { bs = sc; best = j; } }
+            if (best >= 0) { used.add(best); pairOf.set(best, d); }
+          });
+        }
+        const paired = new Set(pairOf.values());
+        dels.forEach(d => { if (!paired.has(d)) changes.push({ type: "del", k: A[d.a].k, old: A[d.a].t, path: A[d.a].path }); });
         ins.forEach((x, j) => {
           const u = B[x.b], d = pairOf.get(j);
           if (!d) { changes.push({ type: "add", k: u.k, now: u.t, path: u.path }); return; }
+          if (nMod++ > 300) { changes.push({ type: "mod", k: u.k, old: A[d.a].t, now: u.t, segs: [], split: true, path: u.path }); return; }   // 多すぎる書き換えは語の差を計算しない
           const segs = DIFF.inline(A[d.a].t, u.t);
           const same = segs.filter(s => s.t === "=").reduce((n, s) => n + s.s.length, 0);
           // ほとんど書き換わった文は、消えた文と増えた文の2行で見せる
@@ -3229,6 +3281,7 @@
     // 小窓で開いたページは既読にする。前に表示していたページは、未読の表示からここで消える
     // ---- 本文の変更点(更新のカードに出す) ----
     const diffCache = new Map();   // "ページID:比べる版:今の版" -> { state, res, error }
+    let diffChain = Promise.resolve();
     const dgKey = (p, b) => `${p.id}:${b.from}:${b.to}`;
     // 更新のカード(前に読んだあとで版が上がったページ)と比べる版: 前に読んだ版 → 今の版
     const cardBase = p => { const r = store.state.read[p.id]; return r && r.v > 0 && r.v < p.version ? { from: r.v, to: p.version } : null; };
@@ -3238,7 +3291,8 @@
       diffCache.set(key, { state: "loading" });
       try {
         const [cur, old] = await Promise.all([store.source.getBody(p.id), b.from ? store.source.getBody(p.id, b.from) : Promise.resolve(null)]);
-        const res = DIFF.compare(old ? old.html : null, cur.html);
+        // 比べるのは1つずつ、合間に画面の操作を通す(いくつも続けて計算するとタブやスクロールが止まるため)
+        const res = await (diffChain = diffChain.then(() => new Promise(r => setTimeout(r, 0))).then(() => DIFF.compare(old ? old.html : null, cur.html)));
         // 保存時の「変更内容」メモ(版の履歴)は出さない(利用者の指示)。本文の差分だけを見せる
         diffCache.set(key, { state: "done", res });
       } catch (e) {
@@ -3573,6 +3627,11 @@
 
       boardEl.querySelectorAll(".col-body").forEach(b => { if (colScroll[b.dataset.tl]) b.scrollTop = colScroll[b.dataset.tl]; });
       boardEl.querySelectorAll(".cols").forEach(c => { if (rowScroll[c.dataset.row]) c.scrollLeft = rowScroll[c.dataset.row]; });
+      // タブで選んだカテゴリへ動いている途中に描き直したら、なめらかなスクロールが止まるので目的の位置に直接置く
+      if (tabMode() && Date.now() < spyLockUntil && activeRow) {
+        const strip = rowsEl.querySelector(".strip-cols"), g = strip && strip.querySelector(`.cat-group[data-cat="${cssId(activeRow)}"]`);
+        if (g) strip.scrollLeft = g.offsetLeft;
+      }
       if (tabMode()) spyStrip();
     }
 
