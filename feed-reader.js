@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.23.0
+ * Confluence Feed Reader  v2.24.0
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.23.0";
+  CFR.version = "2.24.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -2487,6 +2487,15 @@
   .bar .total b { font-family: var(--mono); font-size: 15px; }
   .row + .row { border-top: none; }
   .row { padding-top: 4px; }
+  /* 横一列: カテゴリのまとまりを並べ、間に区切りを入れる */
+  .strip-cols { position: relative; }
+  .cat-group { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 0; scroll-snap-align: start; }
+  .cat-group + .cat-group { padding-left: 14px; border-left: 1px dashed var(--line); }
+  .cat-label { position: sticky; left: 0; z-index: 2; align-self: flex-start; display: flex; align-items: center; gap: 8px; max-width: calc(100cqw - 60px); height: 28px; padding: 0 2px 6px; font-size: 13px; font-weight: 700; color: var(--text); white-space: nowrap; }
+  .cat-label .cat-name { overflow: hidden; text-overflow: ellipsis; }
+  .cat-label .row-meta { font-weight: 400; }
+  .cat-label .mark { width: 24px; height: 24px; }
+  .cat-cols { display: flex; gap: 14px; flex: 1; min-height: 0; align-items: stretch; }
   .row-head { padding: 14px 18px 2px; }
   .row-toggle { font-family: var(--display); font-size: 16px; font-weight: var(--w-head); letter-spacing: 0; }
   .row-toggle .caret { font-size: 9px; }
@@ -3084,7 +3093,7 @@
     // この列が今の表示に出ているべきか(タブ・たたみ・既読のグループを隠す)
     function wantShown(t) {
       if (hideEmpty() && colHidden(t)) return false;
-      if (tabMode()) return (t.categoryId && store.state.categories.some(c => c.id === t.categoryId) ? t.categoryId : "__loose__") === activeRow;
+      if (tabMode()) return true;   // 横一列: すべてのカテゴリの列を並べる(タブは位置へのスクロール)
       const c = store.state.categories.find(x => x.id === t.categoryId);
       return c ? !c.collapsed : !looseCollapsed;
     }
@@ -3097,11 +3106,43 @@
       store.focusRow = activeRow;
       return r;
     }
+    // タブを押したら、そのカテゴリの最初の列まで横にスクロールする(描き直さない)
+    let spyLockUntil = 0;
     function selectRow(id) {
       activeRow = id; tabsChosen = true;
       store.focusRow = id;
-      render();
+      const strip = rowsEl.querySelector(".strip-cols"), g = strip && strip.querySelector(`.cat-group[data-cat="${cssId(id)}"]`);
+      if (g) {
+        spyLockUntil = Date.now() + 900;   // スクロールの途中でタブの選択が揺れないように
+        const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        strip.scrollTo({ left: Math.max(0, g.offsetLeft), behavior: reduce ? "auto" : "smooth" });
+      }
+      renderTabs();
     }
+    // 横にスクロールしたら、左端にあるカテゴリのタブを選んだ表示にする(開いているカテゴリを先に取得する)
+    function spyStrip() {
+      const strip = rowsEl.querySelector(".strip-cols");
+      if (!strip) return;
+      const groups = Array.from(strip.querySelectorAll(".cat-group"));
+      if (!groups.length) return;
+      const x = strip.scrollLeft + 40;
+      let cur = groups[0];
+      groups.forEach(g => { if (g.offsetLeft <= x) cur = g; });   // offsetLeft は列の並び(.strip-cols)からの位置
+      const atEnd = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 2;
+      if (Date.now() < spyLockUntil) return;
+      // 右端まで来たら、選んでいたカテゴリが見えている限りそのままにする(最後のカテゴリが狭いと左端まで来ないため)
+      if (atEnd) {
+        const sel = groups.find(g => g.dataset.cat === activeRow);
+        if (sel && sel.offsetLeft < strip.scrollLeft + strip.clientWidth) return;
+        cur = groups[groups.length - 1];
+      }
+      if (cur.dataset.cat !== activeRow) { activeRow = cur.dataset.cat; store.focusRow = activeRow; renderTabs(); }
+    }
+    let spyRaf = 0;
+    rowsEl.addEventListener("scroll", e => {
+      if (!e.target.classList || !e.target.classList.contains("strip-cols")) return;
+      if (!spyRaf) spyRaf = requestAnimationFrame(() => { spyRaf = 0; spyStrip(); });
+    }, true);
     // 検索バーの下のリンク。内容が変わったときだけ描き直す(フォーカスを失わないように)
     let linksSig = null;
     function renderLinks() {
@@ -3522,10 +3563,11 @@
         html += `<div class="empty-board"><b>タイムラインがまだありません</b>グループ設定マクロでスペースや編集者を選んでタイムラインを追加してください。</div>`;
       } else {
         if (tabMode()) {
-          // タブ表示: 選んでいるカテゴリだけを描く
-          const row = currentRow(rows);
-          if (!row) html = `<div class="all-hidden"><b>未読のグループはありません</b></div>`;
-          else html = renderRow(row, true) || `<div class="all-hidden"><b>このカテゴリの未読はなくなりました</b>${rows.some(r => rowIdOf(r) !== activeRow && rowEnabled(r)) ? `<button type="button" data-act="next-tab">未読のある次のカテゴリへ</button>` : ""}</div>`;
+          // 横一列: すべてのカテゴリの列を1本に並べ、カテゴリごとに見出しを付ける(タブはその位置へスクロール)
+          currentRow(rows);
+          const groups = rows.map(renderGroup).join("");
+          html = groups ? `<div class="row strip"><div class="cols strip-cols" data-row="__strip__" style="height:${colHeight()}px; --col-w:${colWidth()}px">${groups}</div></div>`
+            : `<div class="all-hidden"><b>未読のグループはありません</b></div>`;
         } else {
           store.focusRow = null;
           html += rows.map(r => renderRow(r, false)).join("");
@@ -3548,6 +3590,21 @@
 
       boardEl.querySelectorAll(".col-body").forEach(b => { if (colScroll[b.dataset.tl]) b.scrollTop = colScroll[b.dataset.tl]; });
       boardEl.querySelectorAll(".cols").forEach(c => { if (rowScroll[c.dataset.row]) c.scrollLeft = rowScroll[c.dataset.row]; });
+      if (tabMode()) spyStrip();
+    }
+
+    // 横一列のときのカテゴリのまとまり(見出しは横にスクロールしても左に残る)
+    function renderGroup(row) {
+      const rowId = rowIdOf(row);
+      let tls = row.tls;
+      if (hideEmpty()) tls = tls.filter(t => !colHidden(t));
+      if (!tls.length) return "";
+      const name = row.cat ? row.cat.name : "未分類";
+      const unread = pagesOfRow(tls).filter(p => store.isUnread(p) && matches(p)).length;
+      return `<section class="cat-group" data-cat="${esc(rowId)}" aria-label="${esc(name)}">
+          <div class="cat-label"><span class="cat-name">${esc(name)}</span><span class="row-meta" data-sum="${esc(rowId)}">${rowSummary(tls)}</span><button type="button" class="mark all" data-act="read-row" data-row="${esc(rowId)}" ${unread ? "" : "disabled"} title="${terms.length ? "このカテゴリの一致したページをすべて既読にする" : "このカテゴリをすべて既読にする"}" aria-label="${esc(name)}をすべて既読にする">${CHECK_SVG}</button></div>
+          <div class="cat-cols">${tls.map(renderCol).join("")}</div>
+        </section>`;
     }
 
     function renderRow(row, asTab) {
