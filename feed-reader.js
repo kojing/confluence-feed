@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.21.0
+ * Confluence Feed Reader  v2.22.0
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.21.0";
+  CFR.version = "2.22.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -437,6 +437,7 @@
         limit: (s.display && typeof s.display.limit === "number") ? clampL(s.display.limit) : null,
         theme: (s.display && ["light", "dark", "auto"].includes(s.display.theme)) ? s.display.theme : null,
         hideEmpty: !!(s.display && s.display.hideEmpty),
+        cardDiff: (s.display && s.display.cardDiff === false) ? false : null,   // 更新のカードに変更点を出すか(null = 出す)
         openIn: (s.display && s.display.openIn === "tab") ? "tab" : null,
         max: (s.display && typeof s.display.max === "number") ? clampM(s.display.max) : null,
         unreadColor: validHex(s.display && s.display.unreadColor),
@@ -1011,7 +1012,7 @@
     const s = {
       source, opts,
       ready: false, error: null, user: null,
-      state: { categories: [], timelines: [], read: {}, editorHistory: [], links: [], important: [], spaceHistory: [], display: { height: null, width: null, limit: null, max: null, theme: null, hideEmpty: false, openIn: null, unreadColor: null, updatedColor: null } }, version: null,
+      state: { categories: [], timelines: [], read: {}, editorHistory: [], links: [], important: [], spaceHistory: [], display: { height: null, width: null, limit: null, max: null, theme: null, hideEmpty: false, cardDiff: null, openIn: null, unreadColor: null, updatedColor: null } }, version: null,
       cache: {}, errors: {}, loading: {}, fetchedAt: null, fromCache: false,
       spaces: [], editors: [], labels: [], saveError: null
     };
@@ -2224,6 +2225,20 @@
   .dg-msg.err { color: var(--danger); }
   .dg-msg .spin { width: 12px; height: 12px; }
   .link-btn { font: inherit; color: var(--accent); background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline; }
+  /* 更新のカードの変更点(列は狭いので小さく。押せる部分はカード全体のリンクより上に出す) */
+  .card .cd { margin-top: 5px; display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; line-height: 1.5; }
+  .cd-path { font-size: 10.5px; color: var(--text-faint); margin-top: 1px; }
+  .cd-line { display: block; padding: 3px 7px; border-radius: 5px; overflow-wrap: anywhere; }
+  .card .cd:not(.open) .cd-line { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .cd-line.mod { color: var(--text); background: var(--surface-2); }
+  .cd-line.mod del { color: var(--danger); background: color-mix(in srgb, var(--danger) 13%, transparent); text-decoration: line-through; text-decoration-thickness: 1.5px; border-radius: 3px; padding: 0 2px; margin-right: 2px; }
+  .cd-line.mod ins { color: var(--ok); background: color-mix(in srgb, var(--ok) 15%, transparent); text-decoration: none; font-weight: 700; border-radius: 3px; padding: 0 2px; }
+  .cd-line.del { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent); }
+  .cd-line.add { color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+  .cd-line .dg-tag { font-size: 9.5px; line-height: 14px; margin-right: 4px; }
+  .cd-msg { color: var(--text-faint); font-size: 11px; }
+  .cd-more { position: relative; z-index: 1; align-self: flex-start; font: inherit; font-size: 11px; color: var(--accent); background: transparent; border: none; padding: 1px 0; cursor: pointer; }
+  .cd-more:hover { text-decoration: underline; }
   .dg-outline { margin: 6px 0; font-size: 12.5px; line-height: 1.7; color: var(--text-sub); }
   .dg-more { margin-top: 4px; font: inherit; font-size: 12px; color: var(--accent); background: transparent; border: none; padding: 4px 0; cursor: pointer; }
   .dg-more:hover { text-decoration: underline; }
@@ -3266,8 +3281,10 @@
       return nb;
     }
     const dgKey = (p, b) => `${p.id}:${b.from}:${b.to}`;
-    async function loadDiff(p) {
-      const b = baseOf(p), key = dgKey(p, b);
+    // 更新のカード(前に読んだあとで版が上がったページ)と比べる版。変更点の一覧の「前に読んだ版から」と同じ答えを使い回す
+    const cardBase = p => { const r = store.state.read[p.id]; return r && r.v > 0 && r.v < p.version ? { from: r.v, to: p.version } : null; };
+    async function loadDiff(p, base) {
+      const b = base || baseOf(p), key = dgKey(p, b);
       if (digestCache.has(key) || !store.source.getBody) return;
       digestCache.set(key, { state: "loading" });
       try {
@@ -3280,6 +3297,72 @@
         digestCache.set(key, { state: "error", error: e.message || String(e) });
       }
       if (digestOpen) patchDigestItem(p.id);
+      patchCardDiffs(p.id);
+    }
+    // ---- 更新のカードの変更点 ----
+    const cardDiffOn = () => store.state.display.cardDiff !== false && !!store.source.getBody;
+    const cardExpanded = new Set();
+    const CD_TAG = { row: "表", h: "見出し", img: "画像", code: "コード" };
+    function cdLine(c) {
+      const tag = CD_TAG[c.k] ? `<span class="dg-tag">${CD_TAG[c.k]}</span>` : "";
+      if (c.k === "img") return `<span class="cd-line ${c.type === "del" ? "del" : "add"}">${tag}${c.type === "del" ? "削除" : "追加"}: ${esc(c.type === "del" ? c.old : c.now)}</span>`;
+      if (c.type === "del") return `<span class="cd-line del">${tag}<s>${esc(c.old)}</s></span>`;
+      if (c.type === "add") return `<span class="cd-line add">${tag}${esc(c.now)}</span>`;
+      if (c.split) return `<span class="cd-line del">${tag}<s>${esc(c.old)}</s></span><span class="cd-line add">${tag}${esc(c.now)}</span>`;
+      return `<span class="cd-line mod">${tag}${c.segs.map(sg => sg.t === "=" ? esc(sg.s) : sg.t === "-" ? `<del>${esc(sg.s)}</del>` : `<ins>${esc(sg.s)}</ins>`).join("")}</span>`;
+    }
+    // カードの中の変更点(最初の1件。「ほか n 件」で全部)
+    function cardDiffInner(p) {
+      const b = cardBase(p);
+      const e = b && digestCache.get(dgKey(p, b));
+      if (!e || e.state === "loading") return `<span class="cd-msg">変更点を読み込んでいます…</span>`;
+      if (e.state === "error") return `<span class="cd-msg">変更点を読めませんでした</span>`;
+      const r = e.res;
+      if (!r.count) return `<span class="cd-msg">文章の変更はありません(書式などの変更)</span>`;
+      const all = r.groups.flatMap(g => g.items);
+      const open = cardExpanded.has(p.id);
+      const shown = open ? all : all.slice(0, 1);
+      let html = "", lastPath = null;
+      shown.forEach(c => {
+        const path = c.path.length ? c.path[c.path.length - 1] : "";   // 列は狭いので見出しは最後の1段だけ
+        if (path && path !== lastPath) html += `<span class="cd-path">${esc(path)}</span>`;
+        lastPath = path;
+        html += cdLine(c);
+      });
+      if (all.length > 1) html += `<button type="button" class="cd-more" data-act="cd-more" data-page="${esc(p.id)}">${open ? "たたむ" : `ほか ${all.length - 1} 件`}</button>`;
+      return html;
+    }
+    function cardDiffHtml(p) {
+      if (!cardDiffOn() || p.kind === "comment" || !store.isUpdated(p) || !cardBase(p)) return "";
+      const e = digestCache.get(dgKey(p, cardBase(p)));
+      return `<div class="cd ${cardExpanded.has(p.id) ? "open" : ""}" ${e ? "" : `data-dneed="1"`}>${cardDiffInner(p)}</div>`;
+    }
+    // 読み終えたページのカード(同じページが複数の列にあればすべて)の変更点だけを差し替える
+    function patchCardDiffs(id) {
+      boardEl.querySelectorAll(`.card[data-id="${cssId(id)}"] .cd`).forEach(el => {
+        const p = store.allPages().find(x => x.id === id);
+        if (!p) return;
+        el.removeAttribute("data-dneed");
+        el.classList.toggle("open", cardExpanded.has(id));
+        el.innerHTML = cardDiffInner(p);
+      });
+    }
+    // 画面に見えてきた更新のカードから本文を読む(列の外・隠れたカードは読まない)
+    let cardIO = null;
+    function observeCardDiffs() {
+      if (!cardDiffOn()) return;
+      const need = rowsEl.querySelectorAll(".cd[data-dneed]");
+      if (!need.length) return;
+      if (!("IntersectionObserver" in window)) return;
+      if (!cardIO) cardIO = new IntersectionObserver(ents => ents.forEach(en => {
+        if (!en.isIntersecting) return;
+        cardIO.unobserve(en.target);
+        const card = en.target.closest(".card");
+        const p = card && store.allPages().find(x => x.id === card.dataset.id);
+        const b = p && cardBase(p);
+        if (b) loadDiff(p, b);
+      }), { rootMargin: "120px 0px" });
+      need.forEach(n => cardIO.observe(n));
     }
     // 読み終えた項目だけを差し替える(一覧全体は描き直さない)
     function patchDigestItem(id) {
@@ -3575,6 +3658,7 @@
     }
     function updateSummaries() {
       updateFavicon();
+      observeCardDiffs();
       const bar = boardEl.querySelector('[data-sum="bar"]');
       if (bar) bar.innerHTML = barSummary();
       const hits = boardEl.querySelector('[data-sum="hits"]');
@@ -3794,6 +3878,7 @@
               ? `<a href="#page-${esc(p.id)}" data-page="${esc(p.id)}">${highlight(title)}</a>`
               : `<a href="${esc(p.url)}" target="_blank" rel="noopener" data-page="${esc(p.id)}">${highlight(title)}</a>`}
             ${isComment && p.excerpt ? `<div class="excerpt">${esc(p.excerpt)}</div>` : ""}
+            ${cardDiffHtml(p)}
             <div class="meta">
               <span>${highlight(store.displayName(p.editor))}</span>
               <span>${esc(relTime(p.updatedAt))}</span>
@@ -3830,6 +3915,7 @@
         case "refresh-all": store.fetchAll(); break;   // 差分だけ(全件の取り直しは6時間ごと・設定画面から)
         case "hide-empty": store.setDisplay({ hideEmpty: !hideEmpty() }); break;
         case "digest": setDigest(!digestOpen); break;
+        case "cd-more": { const id = btn.dataset.page; if (cardExpanded.has(id)) cardExpanded.delete(id); else cardExpanded.add(id); patchCardDiffs(id); break; }
         case "dg-more": { const id = btn.dataset.page; if (digestExpanded.has(id)) digestExpanded.delete(id); else digestExpanded.add(id); render(); break; }
         case "dg-retry": { const k = btn.dataset.key; digestCache.delete(k); render(); break; }
         case "more": if (tl) showMore(tl.id); break;
@@ -3936,6 +4022,7 @@
       const list = colList(tl).list;
       const add = list.slice(from, colShown[id]);
       more.insertAdjacentHTML("beforebegin", add.map(p => renderCard(p, true)).join(""));
+      observeCardDiffs();
       const rest = list.length - colShown[id];
       if (rest > 0) { const n = more.querySelector(".num"); if (n) n.textContent = rest; }
       else more.remove();
@@ -4538,6 +4625,13 @@
           <span class="help">タイムラインと設定画面の両方に使います。「システムに合わせる」は Confluence のカラーモード(なければ OS の設定)に合わせて切り替わります。「既定」はマクロの data-cfr-theme の指定です。</span>
         </div>
         <div class="field">
+          <span class="lab">更新のカードの変更点</span>
+          <div class="chips" role="group" aria-label="更新のカードの変更点">
+            ${[[null, "出す(既定)"], [false, "出さない"]].map(([v, l]) => `<button type="button" class="opt" data-act="cd-set" data-v="${v === false ? "off" : ""}" aria-pressed="${(store.state.display.cardDiff === false ? false : null) === v}">${l}</button>`).join("")}
+          </div>
+          <span class="help">前に読んだあとで更新されたページのカードに、最初の変更を1件出します(「ほか n 件」で全部)。画面に見えているカードだけ、1ページにつき Confluence へ2〜3回通信します。</span>
+        </div>
+        <div class="field">
           <span class="lab">ページの開き方</span>
           <div class="chips" role="group" aria-label="ページの開き方">
             ${[[null, "小窓(既定)"], ["tab", "新しいタブ"]].map(([v, l]) => `<button type="button" class="opt" data-act="open-set" data-v="${v || ""}" aria-pressed="${(store.state.display.openIn || null) === v}">${l}</button>`).join("")}
@@ -4695,6 +4789,12 @@
       if (act === "full-refetch") {
         store.requestFull();
         toast("全件の取り直しを始めました。タイムラインを開いていないときは、次に開いたときに取り直します");
+        return;
+      }
+      if (act === "cd-set") {
+        const off = btn.dataset.v === "off";
+        store.setDisplay({ cardDiff: off ? false : null });
+        toast(off ? "更新のカードに変更点を出さないようにしました" : "更新のカードに変更点を出すようにしました");
         return;
       }
       if (act === "open-set") {
