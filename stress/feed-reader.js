@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.18.1
+ * Confluence Feed Reader  v2.19.0
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -28,7 +28,7 @@
  *   状態(メモリ上)は次の形:
  *   value : {
  *     categories: [{ id, name, collapsed:bool }],            … 大カテゴリ(タイムラインの行)
- *     timelines : [{ id, name, categoryId, spaces:[], editors:[], match:"last"|"any",
+ *     timelines : [{ id, name, categoryId, spaces:[], editors:[], editorMode:"period"|"last",
  *                    labels:[], labelMatch:"any"|"all", color:<バーの色キー>|null, unreadOnly:bool,
  *                    view:"unread"|"new"|"updated"|"all"(列の表示。unreadOnly は view !== "all" と同じ),
  *                    includeComments:bool,                   … コメントの更新も含めるか
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.18.1";
+  CFR.version = "2.19.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -221,6 +221,7 @@
     if (/^https?:\/\//i.test(t) || (t[0] === "/" && t[1] !== "/")) return t;
     return "";
   }
+  const PEN_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.8 2.7l2.5 2.5L6 12.5l-3.2.7.7-3.2z"/></svg>`;
   const LINK_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 9.5l3-3"/><path d="M7.2 4.6l1.1-1.1a2.8 2.8 0 0 1 4 4l-1.1 1.1"/><path d="M8.8 11.4l-1.1 1.1a2.8 2.8 0 0 1-4-4l1.1-1.1"/></svg>`;
   function normalizeLinks(list) {
     return (Array.isArray(list) ? list : []).map(l => l && ({
@@ -248,7 +249,9 @@
         color: BAR_COLORS.some(b => b.key === t.color) ? t.color : null,
         includeComments: !!t.includeComments,
         editorNames: (t.editorNames && typeof t.editorNames === "object") ? t.editorNames : {},
-        match: t.match === "any" ? "any" : "last", unreadOnly: t.unreadOnly !== false,
+        // 編集者の判定: period = 期間内にその人が更新したページ(既定) / last = 最後に更新したのがその人のページだけ
+        // (以前の match:"last"|"any" は使わない。どちらも period に移す)
+        editorMode: t.editorMode === "last" ? "last" : "period", unreadOnly: t.unreadOnly !== false,
         view: ["unread", "new", "updated", "all"].includes(t.view) ? t.view : (t.unreadOnly === false ? "all" : "unread")
       })),
       read: (s.read && typeof s.read === "object") ? s.read : {},
@@ -394,6 +397,84 @@
       return recentPromise;
     }
 
+    // ---- 期間内にその人が更新したか(版の履歴で確かめる) ----
+    // 結果は「ページID:版」ごとに覚える(版が変わらなければ答えも変わらない)
+    const histMemo = new Map();
+    let historyOff = false;
+    const userOf = by => (by && (by.username || by.userKey)) || "";
+    // 版の履歴の通信は、全グループ合わせて同時に2本まで(取得の3本と合わせても、ブラウザの同時接続を使い切らない)
+    let histActive = 0;
+    const histWait = [];
+    async function histSlot(fn) {
+      if (histActive >= 2) await new Promise(r => histWait.push(r));
+      histActive++;
+      try { return await fn(); }
+      finally { histActive--; const n = histWait.shift(); if (n) n(); }
+    }
+    const versionsPage = (id, start) => histSlot(() => versionsPage0(id, start));
+    async function versionsPage0(id, start) {
+      try { return await api(`/rest/experimental/content/${id}/version?start=${start}&limit=50`); }
+      catch (e) {
+        if (e.status !== 404) throw e;
+        return api(`/rest/api/content/${id}/version?start=${start}&limit=50`);   // 新しい版の REST
+      }
+    }
+    // 期間内で最も新しい「指定した人の版」を返す。なければ null
+    async function editInPeriod(id, set, sinceMs) {
+      let start = 0;
+      for (let round = 0; round < 10; round++) {
+        const d = await versionsPage(id, start);
+        const rows = d.results || [];
+        if (!rows.length) return null;
+        const desc = rows.length < 2 || rows[0].number > rows[rows.length - 1].number;
+        const hit = rows.slice().sort((a, b) => b.number - a.number)
+          .find(v => set.has(userOf(v.by)) && new Date(v.when).getTime() >= sinceMs);
+        if (hit) return { username: userOf(hit.by), displayName: hit.by.displayName || userOf(hit.by), at: hit.when };
+        // 新しい順に並んでいて、期間より前の版まで来たら、その先は見なくてよい
+        if (desc && new Date(rows[rows.length - 1].when).getTime() < sinceMs) return null;
+        if (!(d._links && d._links.next) && rows.length < 50) return null;
+        start += rows.length;
+      }
+      return null;
+    }
+    // known: 前回までの答え(ページID -> { version, by|null })。checked: 今回使った答えを入れて返す
+    async function markPeriodEdits(pages, set, sinceMs, known, checked) {
+      const need = [];
+      const sk = Array.from(set).sort().join(",") + "|";   // 答えは指定した人の組み合わせごと
+      const keyOf = p => sk + p.id + ":" + p.version;
+      pages.forEach(p => {
+        if (set.has(p.editor.username)) return;               // 最後に更新した人が一致(履歴は見なくてよい)
+        const k = keyOf(p);
+        const prev = known && known.get(p.id);
+        if (!histMemo.has(k) && prev && prev.version === p.version) histMemo.set(k, prev.by || null);   // 控えにある答えを使う
+        if (histMemo.has(k)) {
+          const b = histMemo.get(k);
+          checked.set(p.id, { version: p.version, by: b });
+          if (b && new Date(b.at).getTime() >= sinceMs) p.by = b;
+          return;
+        }
+        need.push(p);
+      });
+      return historyOff ? [] : need;
+    }
+    // 1ページの版の履歴を確かめる(取得の列を待たせないよう、ストアが裏で順に呼ぶ)。
+    // 戻り値: by(当てはまる)/ null(当てはまらない)/ undefined(確かめられなかった)
+    async function checkEdit(p, editors, sinceMs) {
+      if (historyOff) return undefined;
+      const set = new Set(editors);
+      const k = Array.from(set).sort().join(",") + "|" + p.id + ":" + p.version;
+      if (histMemo.has(k)) return histMemo.get(k);
+      try {
+        const b = await editInPeriod(p.id, set, sinceMs);
+        histMemo.set(k, b);
+        return b;
+      } catch (e) {
+        // 履歴の API が使えない Confluence では、最後に更新した人だけで絞る
+        if (e.status === 404 || e.status === 403 || e.status === 501) { historyOff = true; console.warn("[CFR] 版の履歴を読めないため、最後に更新した人だけで絞ります", e.message); }
+        return undefined;
+      }
+    }
+
     async function search(cql, limit) {
       const d = await api(`/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=${limit}&expand=space,version,metadata.labels`);
       const linkBase = (d._links && d._links.base) || (location.origin + base);
@@ -402,6 +483,8 @@
 
     return {
       demo: false,
+      get historyOff() { return historyOff; },
+      checkEdit,
       async getUser() {
         const d = await api("/rest/api/user/current");
         return { username: d.username, displayName: d.displayName || d.username };
@@ -457,16 +540,26 @@
       },
       // グループの条件で更新を取得する。includeComments ならコメントの更新も合わせて返す
       async fetchTimeline(tl, o) {
-        const set = (tl.match !== "any" && tl.editors && tl.editors.length) ? new Set(tl.editors) : null;
-        const byEditor = list => set ? list.filter(p => set.has(p.editor.username)) : list;
+        const set = (tl.editors && tl.editors.length) ? new Set(tl.editors) : null;
+        const period = !!set && tl.editorMode !== "last";
+        const byEditor = list => set ? list.filter(p => set.has(p.editor.username) || (period && p.by)) : list;
+        const sinceMs = Date.now() - o.days * 86400000;
         const ls = tl.labels || [];
         const byLabel = list => !ls.length ? list : list.filter(c => tl.labelMatch === "all" ? ls.every(l => c.pageLabels.includes(l)) : ls.some(l => c.pageLabels.includes(l)));
-        let pages = [], comments = [], fetched = 0;
+        let pages = [], comments = [], fetched = 0, unchecked = [];
+        const checked = new Map();
         const report = () => { if (o.onProgress) o.onProgress(byEditor(pages.concat(comments)), { fetched }); };
 
         const jobs = [
           collect(buildCQL(tl, o.days, "page"), "space,version,metadata.labels", toPage, o, n => { fetched += n; })
-            .then(r => { pages = r.items; report(); return r; })
+            .then(async r => {
+              pages = r.items; report();
+              // CQL の contributor は過去の編集者も含むので、最後に更新した人が違うページは版の履歴で
+              // 「期間内にその人が更新したか」を確かめる
+              // 覚えている答えはここで使い、まだ確かめていないページはストアが裏で確かめる(unchecked)
+              if (period) { unchecked = await markPeriodEdits(pages, set, sinceMs, o.known, checked); report(); }
+              return r;
+            })
         ];
         if (tl.includeComments) {
           jobs.push(
@@ -479,7 +572,7 @@
         // 取得したが条件から外れたもの(最終更新者が変わった等)も控えから外せるよう、取得したIDをすべて返す
         const seenIds = [];
         res.forEach(r => r.items.forEach(x => seenIds.push(x.id)));
-        return { pages: items, truncated: res.some(r => r.truncated), fetched, seenIds };
+        return { pages: items, truncated: res.some(r => r.truncated), fetched, seenIds, checked, unchecked };
       },
       // Confluence の全ユーザーから名前・ID で検索する(ユーザーピッカーと同じ検索)
       async searchUsers(q) {
@@ -618,7 +711,7 @@
   }
   // グループの条件。条件が変わると別の控えになり、自動で全件取得になる
   const sigOf = (tl, days) => JSON.stringify([
-    (tl.spaces || []).slice().sort(), (tl.editors || []).slice().sort(), tl.match || "last",
+    (tl.spaces || []).slice().sort(), (tl.editors || []).slice().sort(), tl.editorMode === "last" ? "last" : "period",
     (tl.labels || []).slice().sort(), tl.labelMatch || "any", !!tl.includeComments, days
   ]);
   const timeOf = p => new Date(p.updatedAt).getTime() || 0;
@@ -826,6 +919,78 @@
     };
 
     // ---- 控えの読み書き ----
+    // 編集者を指定したグループの「期間内にその人が更新したか」の答え。metaKey -> { ページID: [版, by|0] }
+    // (当てはまらなかったページの答えも覚え、開き直しても版の履歴を読み直さないように)
+    s.hist = {};
+    const HIST_MAX = 3000;
+    function knownOf(tl) {
+      const h = s.hist[metaKey(tl)] || {}, m = new Map();
+      Object.keys(h).forEach(id => m.set(id, { version: h[id][0], by: h[id][1] || null }));
+      (s.cache[tl.id] || []).forEach(p => { if (p.by) m.set(p.id, { version: p.version, by: p.by }); });
+      return m;
+    }
+    function rememberHist(tl, checked) {
+      const mk = metaKey(tl), h = Object.assign({}, s.hist[mk]);
+      checked.forEach((v, id) => { delete h[id]; h[id] = [v.version, v.by || 0]; });   // 新しい答えを後ろへ
+      const ids = Object.keys(h);
+      if (ids.length > HIST_MAX) ids.slice(0, ids.length - HIST_MAX).forEach(id => delete h[id]);
+      s.hist[mk] = h;
+    }
+    // ---- 版の履歴の確認(裏で順に) ----
+    // 取得の列(同時3本)を履歴の確認で待たせないよう、確認は別の列で行い、当てはまったページを後から列に足す
+    s.checking = {};   // tlId -> 残りの確認数
+    const checkQ = [], checkKeys = new Set();
+    let checkRunning = 0;
+    const checkServed = {};   // tlId -> 確かめた数(順番に回すため)
+    function queueChecks(tl, list) {
+      if (!list || !list.length || !source.checkEdit) return;
+      const mk = metaKey(tl);
+      list.forEach(p => {
+        const key = mk + "|" + p.id + ":" + p.version;
+        if (checkKeys.has(key)) return;
+        checkKeys.add(key);
+        checkQ.push({ key, tlId: tl.id, mk, page: p, editors: tl.editors.slice(), since: Date.now() - opts.days * 86400000 });
+        s.checking[tl.id] = (s.checking[tl.id] || 0) + 1;
+      });
+      emit("status", tl.id);
+      pumpChecks();
+    }
+    function pumpChecks() {
+      // 同時に走らせる数は source 側でも2本に絞っている。開いているタブのカテゴリの分を先に確かめる
+      while (checkRunning < 2 && checkQ.length) {
+        // グループの順番に1件ずつ(大きなグループの確認に、小さなグループが待たされないように)
+        const inRow = s.focusRow ? new Set(s.state.timelines.filter(t => (t.categoryId || "__loose__") === s.focusRow).map(t => t.id)) : null;
+        let i = -1, best = Infinity;
+        for (let j = 0; j < checkQ.length; j++) {
+          const c = checkQ[j], score = (checkServed[c.tlId] || 0) + (inRow && !inRow.has(c.tlId) ? 1e9 : 0);
+          if (score < best) { best = score; i = j; }
+        }
+        const job = checkQ.splice(i, 1)[0];
+        checkServed[job.tlId] = (checkServed[job.tlId] || 0) + 1;
+        checkRunning++;
+        runCheck(job).finally(() => { checkRunning--; pumpChecks(); });
+      }
+    }
+    async function runCheck(job) {
+      const b = await source.checkEdit(job.page, job.editors, job.since);
+      checkKeys.delete(job.key);
+      s.checking[job.tlId] = Math.max(0, (s.checking[job.tlId] || 1) - 1);
+      const tl = s.state.timelines.find(t => t.id === job.tlId);
+      if (!tl || metaKey(tl) !== job.mk) return;                 // 条件が変わった
+      if (b !== undefined) rememberHist(tl, new Map([[job.page.id, { version: job.page.version, by: b }]]));
+      const list = s.cache[tl.id] || [];
+      if (b && new Date(b.at).getTime() >= job.since && !list.some(p => p.id === job.page.id && p.version >= job.page.version)) {
+        const p = Object.assign({}, job.page, { by: b });
+        s.cache[tl.id] = list.filter(x => x.id !== p.id).concat(p).sort((x, y) => timeOf(y) - timeOf(x));
+        s.noteTitles([p]);
+        saveCacheSoon();
+        emit("pages", tl.id);
+      } else {
+        if (b !== undefined) saveCacheSoon();
+        emit("status", tl.id);
+      }
+    }
+
     s.meta = {};   // tlId|条件 -> { fetchedAt: 前回取得を始めた時刻, fullAt: 前回の全件取得, truncated }
     const metaKey = tl => tl.id + "|" + sigOf(tl, opts.days);
     const cacheKey = () => s.user && s.user.username ? `${location.origin}|${s.user.username}|${opts.profile}` : null;
@@ -844,7 +1009,10 @@
           s.state.timelines.forEach(tl => {
             const g = rec.groups && rec.groups[metaKey(tl)];
             if (!g || s.cache[tl.id]) return;
-            s.cache[tl.id] = g.ids.map(id => rec.pages[id]).filter(p => p && timeOf(p) >= from);
+            const by = g.by || {};
+            s.cache[tl.id] = g.ids.map(id => rec.pages[id] && (by[id] ? Object.assign({}, rec.pages[id], { by: by[id] }) : rec.pages[id]))
+              .filter(p => p && timeOf(p) >= from && (!p.by || new Date(p.by.at).getTime() >= from));
+            if (g.hist) s.hist[metaKey(tl)] = g.hist;
             s.noteTitles(s.cache[tl.id]);
             s.meta[metaKey(tl)] = { fetchedAt: g.fetchedAt, fullAt: reqAt > (g.fullAt || 0) ? 0 : g.fullAt, truncated: !!g.truncated };
             s.truncated[tl.id] = !!g.truncated;
@@ -867,9 +1035,15 @@
         s.state.timelines.forEach(tl => {
           const mk = metaKey(tl), m = s.meta[mk], list = s.cache[tl.id];
           if (!m || !list) return;
-          groups[mk] = { ids: list.map(p => p.id), fetchedAt: m.fetchedAt, fullAt: m.fullAt, truncated: m.truncated };
+          // 指定した人の更新(by)はグループごとに違うので、ページとは別にグループの側に持つ
+          const by = {};
+          list.forEach(p => { if (p.by) by[p.id] = p.by; });
+          groups[mk] = { ids: list.map(p => p.id), fetchedAt: m.fetchedAt, fullAt: m.fullAt, truncated: m.truncated, by, hist: s.hist[mk] || null };
           // 同じページは1回だけ持つ(列によって取得時刻が違うときは新しい版を残す)
-          list.forEach(p => { const q = pages[p.id]; if (!q || (q.version || 0) < (p.version || 0) || timeOf(q) < timeOf(p)) pages[p.id] = p; });
+          list.forEach(p => {
+            const q = pages[p.id];
+            if (!q || (q.version || 0) < (p.version || 0) || timeOf(q) < timeOf(p)) { const c = Object.assign({}, p); delete c.by; pages[p.id] = c; }
+          });
         });
         cachePut(key, { user: s.user.username, savedAt: Date.now(), groups, pages }).catch(() => {});
       }, 800);
@@ -884,7 +1058,7 @@
       const from = Date.now() - opts.days * 86400000;
       let pc = 0, cc = 0, cut = false;
       const list = Array.from(map.values())
-        .filter(p => timeOf(p) >= from)                     // 期間を過ぎたもの
+        .filter(p => timeOf(p) >= from && (!p.by || new Date(p.by.at).getTime() >= from))   // 期間を過ぎたもの(指定した人の更新が期間を過ぎたものも)
         .sort((a, b) => timeOf(b) - timeOf(a))
         .filter(p => {                                      // 上限はページとコメントで別々
           const ok = p.kind === "comment" ? ++cc <= s.max() : ++pc <= s.max();
@@ -946,6 +1120,7 @@
         const r = await source.fetchTimeline(tl, {
           days: opts.days, pageSize: s.limit(), maxTotal: s.max(),
           since: incremental ? m.fetchedAt - CACHE.overlapMs : null,
+          known: knownOf(tl),   // 版の履歴を確かめた答えを使い回す
           onProgress: (pages, info) => {
             s.progress[id] = info.fetched;
             if (!hadCache) s.cache[id] = pages; // 初回は届いた分から順に表示する
@@ -953,6 +1128,8 @@
           }
         });
         const res = Array.isArray(r) ? { pages: r, truncated: false } : r;
+        if (res.checked) rememberHist(tl, res.checked);
+        if (res.unchecked && res.unchecked.length) setTimeout(() => queueChecks(tl, res.unchecked), 0);   // 列を書き換えたあとで足す
         if (incremental) {
           const mg = mergeList(s.cache[id], res, tl);
           s.cache[id] = mg.list;
@@ -1781,6 +1958,8 @@
   .cat-tabs[hidden] { display: none; }
   .home-links { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: -2px; min-width: 0; }
   .home-links[hidden] { display: none; }
+  .card .meta.by { margin-top: 2px; color: var(--accent); }
+  .card .meta.by svg { width: 11px; height: 11px; flex-shrink: 0; align-self: center; }
   /* 目立つボタン: アクセント色の淡い塗り+太字。押すと濃い塗りに(transform は使わない。文字がにじむため) */
   .home-link { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; font-size: 12.5px; font-weight: 700; line-height: 1.4; color: var(--accent); text-decoration: none; padding: 6px 12px 6px 10px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: var(--r-sm, 6px); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); white-space: nowrap; box-shadow: 0 1px 2px rgba(15,23,42,.08); transition: background-color .15s, color .15s, border-color .15s, box-shadow .15s; }
   .home-link span { overflow: hidden; text-overflow: ellipsis; }
@@ -2445,6 +2624,17 @@
       else { frame.removeAttribute("srcdoc"); frame.src = p.url; }
     }
 
+    // 小窓でいま表示しているページの URL(中のリンクをたどったあとは、たどった先)
+    function shownUrl(p) {
+      if (innerUrls.length) {
+        try {
+          const u = frame.contentDocument && frame.contentDocument.URL;   // ページ内の移動(#や履歴の書き換え)も拾う
+          if (u && u !== "about:blank" && !u.startsWith("about:srcdoc")) return u;
+        } catch (e) { /* 別サイトのページ */ }
+        for (let i = innerUrls.length - 1; i >= 0; i--) if (innerUrls[i]) return innerUrls[i];
+      }
+      return (p && p.url) || "#";
+    }
     function refresh(doc) {
       if (!current) return;
       const p = hooks.pageOf(current.id) || current;
@@ -2461,7 +2651,7 @@
       st.className = "v-state " + (upd ? "updated" : unread ? "unread" : "read");
       st.querySelector("span").textContent = unread ? (upd ? "更新された未読" : "未読") : "既読";
       $('[data-v="toggle-read"]').textContent = unread ? "既読にする" : "未読に戻す";
-      $('[data-v="tab"]').href = p.url || "#";
+      $('[data-v="tab"]').href = shownUrl(p);
       $('[data-v="full"]').setAttribute("aria-pressed", String(full));
       const nb = hooks.neighbors(p.id);
       $('[data-v="prev"]').disabled = !nb.prev;
@@ -2531,7 +2721,7 @@
         case "next": step(1); break;
         case "close": close(); break;
         case "min": vEl.classList.toggle("min"); break;
-        case "tab": break; // リンクのまま新しいタブで開く
+        case "tab": b.href = shownUrl(p); break; // 押した時点で表示中のページを新しいタブで開く
         case "pip": toPip(); break;
         case "full": full = !full; try { applyCompact(frame.contentDocument); } catch (err) { /* 読めない */ } refresh(); break;
         case "toggle-read": if (hooks.isUnread(p)) hooks.markRead(p); else hooks.markUnread(p); break;
@@ -2782,7 +2972,8 @@
     // 例: 「佐藤 仕様」= 佐藤さんが更新した、名前に「仕様」を含むページ
     const editorText = p => {
       const e = p.editor || {}, name = store.displayName(e);
-      return norm(`${name} ${name.replace(/\s+/g, "")} ${e.username || ""}`);
+      const b = p.by ? `${p.by.displayName || ""} ${(p.by.displayName || "").replace(/\s+/g, "")} ${p.by.username || ""}` : "";
+      return norm(`${name} ${name.replace(/\s+/g, "")} ${e.username || ""} ${b}`);   // 指定した人の更新でも引っかかるように
     };
     const matches = p => !terms.length || terms.every(t => norm(store.titleOf(p)).includes(t) || editorText(p).includes(t));
     function highlight(title) {
@@ -3101,6 +3292,8 @@
       if (busy && cached && all.length) foot = `<div class="more"><span class="spin ${st === "queued" ? "wait" : ""}" aria-hidden="true"></span>${st === "queued" ? "再取得を待機中" : (fetched ? `さらに取得中(${fetched}件まで受信)` : "最新を取得中")}</div>`;
       if (st === "error" && all.length) foot += `<div class="note-line err">再取得できませんでした: ${esc(store.errors[tl.id])}。前回の結果を表示しています</div>`;
       if (!busy && store.truncated[tl.id]) foot += `<div class="note-line limit">上限に達しました</div>`;
+      if (store.checking[tl.id]) foot += `<div class="more"><span class="spin wait" aria-hidden="true"></span>編集者の更新を確認中(残り ${store.checking[tl.id]} 件)</div>`;
+      if (!busy && store.source.historyOff && tl.editors.length && tl.editorMode !== "last") foot += `<div class="note-line">版の履歴を読めないため、最後に更新した人だけで絞っています</div>`;
 
       return `
         <section class="col ${busy ? "busy" : ""}" data-tl="${tl.id}" aria-label="${esc(tl.name)}" aria-busy="${busy}" style="--bar:${barColor(tl.color) || "var(--line)"}" title="${esc(describe(tl, store.nameOf))}">
@@ -3150,6 +3343,7 @@
               <span>${esc(relTime(p.updatedAt))}</span>
               ${ver}
             </div>
+            ${p.by && p.by.username !== p.editor.username ? `<div class="meta by" title="グループで指定した人の、期間内で最後の更新">${PEN_SVG}<span>${highlight(p.by.displayName || p.by.username)}</span><span>${esc(relTime(p.by.at))}に更新</span></div>` : ""}
           </div>
           ${unread
             ? `<button type="button" class="mark" data-act="mark-read" data-page="${esc(p.id)}" title="開かずに既読にする" aria-label="「${esc(title)}」を開かずに既読にする">${CHECK_SVG}</button>`
@@ -3404,7 +3598,7 @@
 
     function newDraft(categoryId) {
       selectedId = "__new__";
-      draft = { id: uid(), name: "", categoryId: categoryId || null, spaces: [], editors: [], match: "last", labels: [], labelMatch: "any", color: null, editorNames: {}, includeComments: false, unreadOnly: true, view: "unread" };
+      draft = { id: uid(), name: "", categoryId: categoryId || null, spaces: [], editors: [], editorMode: "period", labels: [], labelMatch: "any", color: null, editorNames: {}, includeComments: false, unreadOnly: true, view: "unread" };
       dirty = true; confirmDelete = false; justSaved = false;
       schedulePreview();
     }
@@ -3612,9 +3806,10 @@
         <div class="field">
           <span class="lab">編集者の判定</span>
           <div class="radio-row">
-            <label><input type="radio" name="cfr-match" data-act="match" value="last" ${d.match !== "any" ? "checked" : ""}>最後に更新した人が一致</label>
-            <label><input type="radio" name="cfr-match" data-act="match" value="any" ${d.match === "any" ? "checked" : ""}>過去に一度でも編集していれば表示</label>
+            <label><input type="radio" name="cfr-match" data-act="match" value="period" ${d.editorMode !== "last" ? "checked" : ""}>期間内に更新したページ</label>
+            <label><input type="radio" name="cfr-match" data-act="match" value="last" ${d.editorMode === "last" ? "checked" : ""}>最後に更新したページだけ</label>
           </div>
+          <span class="help">「期間内に更新したページ」は、そのあとで別の人が更新したページも出します(カードに指定した人の更新も出ます)。期間より前に編集しただけのページは出しません。</span>
         </div>` : ""}
 
         <div class="field">
@@ -4172,7 +4367,7 @@
         if (v) { store.setDisplay({ [key]: v === DEFAULT_COLORS[key] ? null : v }); toast("色を変更しました"); }
         return;
       }
-      if (draft && e.target.dataset.act === "match") { draft.match = e.target.value; touch(); }
+      if (draft && e.target.dataset.act === "match") { draft.editorMode = e.target.value === "last" ? "last" : "period"; touch(); }
       if (draft && e.target.dataset.act === "lmatch") { draft.labelMatch = e.target.value; touch(); }
       if (draft && e.target.dataset.field === "category") { draft.categoryId = e.target.value || null; touch(); }
       if (e.target.dataset.linkText || e.target.dataset.linkUrl) {
