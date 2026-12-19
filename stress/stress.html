@@ -235,8 +235,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
     const labels = LABELS.filter(() => rnd() < 0.22);
     let ver = 1 + Math.floor(rnd() * 14), when = NOW - age, by = ed;
     let title = pick(SUBJ) + " " + pick(KIND) + " #" + (i + 1);
+    if (i === 0) { title = "報酬システム仕様"; ver = 5; when = NOW - 40 * 60000; by = USERS[1]; }   // 変更点の見本(999 → 1500)
     if (sim[id]) { ver = sim[id].v; when = sim[id].t; by = USERS.find(u => u.username === sim[id].u) || ed; if (sim[id].title) title = sim[id].title; }
-    PAGES.push({ id, type: "page", title, space: sp,
+    PAGES.push({ id, type: "page", title, space: i === 0 ? SPACES[0] : sp,
       version: { number: ver, when: new Date(when).toISOString(), by }, contributors: Array.from(new Set(contrib.concat(by.username))),
       metadata: { labels: { results: labels.map(name => ({ name })) } }, _links: { webui: "/pages/viewpage.action?pageId=" + id } });
   }
@@ -255,17 +256,70 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   function historyOf(id) {
     const p = pageById[id];
     if (!p) return null;
-    const out = [{ number: p.version.number, when: p.version.when, by: p.version.by }];
+    const out = [{ number: p.version.number, when: p.version.when, by: p.version.by, message: noteOf(id, p.version.number) }];
     let t = new Date(p.version.when).getTime();
     for (let k = p.version.number - 1; k >= 1; k--) {
       const h = hh(id, k);
       t -= (0.2 + (h % 1000) / 1000 * 5) * DAY;
       const u = p.contributors[h % p.contributors.length];
-      out.push({ number: k, when: new Date(t).toISOString(), by: USERS.find(x => x.username === u) || p.version.by });
+      out.push({ number: k, when: new Date(t).toISOString(), by: USERS.find(x => x.username === u) || p.version.by, message: noteOf(id, k) });
     }
     return out;
   }
   window.__fakeHistory = historyOf;
+
+  // ---------------- 版ごとの本文(変更点の確認用) ----------------
+  // 仕様書らしい本文を決まった形で作り、版が上がるたびに1つずつ編集を重ねる(同じ版はいつも同じ本文)
+  const TOPICS = ["報酬獲得数", "スタミナ回復", "ガチャ排出", "フレンド上限", "ミッション報酬", "ログインボーナス", "ショップ在庫", "ランキング集計"];
+  const UNITS = ["個", "秒", "回", "人", "%", "件"];
+  const SENT_ADD = ["演出はすべてスキップ可能とする。", "オフライン中は獲得できない。", "上限に達したらトーストで知らせる。", "詳細はサーバー仕様を参照。", "ゲームパッドでも同じ操作で行える。", "初回のみチュートリアルを出す。"];
+  const SENT_NEW = ["表示はリザルト画面にまとめる。", "数値はサーバーから受け取る。", "対象外のモードでは表示しない。", "残り時間はカウントダウンで出す。"];
+  const NOTES = ["上限値を見直し", "レビュー指摘を反映", "表記ゆれを修正", "仕様確定", "QA からの指摘対応"];
+  function noteOf(id, k) { if (id === "200000" && k === 5) return "報酬獲得数の上限を 1500 に変更"; const h = hh(id, "n" + k); return k > 1 && h % 3 === 0 ? NOTES[h % NOTES.length] : ""; }
+  function docOf(id) {
+    const r = n => hh(id, "d" + n);
+    const topic = id === "200000" ? "報酬獲得数" : TOPICS[r(1) % TOPICS.length], unit = id === "200000" ? "個" : UNITS[r(2) % UNITS.length];
+    const lim = id === "200000" ? 999 : 10 * (5 + r(3) % 90);
+    return {
+      secs: [
+        { h1: "概要", h2: "", items: [{ t: "p", s: `この文書は${topic}の仕様を定める。` }, { t: "p", s: "対象はすべてのモードとする。" }] },
+        { h1: "機能仕様", h2: topic, items: [{ t: "p", s: `${topic}の上限は${lim}${unit}とする。` }, { t: "p", s: "上限に達したら獲得できない。" }, { t: "p", s: "獲得時にはトーストを出す。" }] },
+        { h1: "機能仕様", h2: "表示", items: [{ t: "p", s: "リザルトで合計を出す。" }, { t: "p", s: "小計は出さない。" }] },
+        { h1: "パラメータ", h2: "", items: [{ t: "row", c: ["名前", "値", "備考"] }, { t: "row", c: ["上限", String(lim), ""] }, { t: "row", c: ["初期値", "0", ""] }, { t: "row", c: ["倍率", "1.0", "イベント中は変える"] }] },
+        { h1: "備考", h2: "", items: [{ t: "li", s: "数値は仮。" }, { t: "li", s: "文言は別途確定する。" }] }
+      ]
+    };
+  }
+  function bodyOf(id, v) {
+    const d = docOf(id);
+    for (let k = 2; k <= v; k++) {
+      const h = hh(id, "e" + k), sec = d.secs[h % d.secs.length];
+      if (id === "200000" && k === 5) { const it = d.secs[1].items[0]; it.s = it.s.replace(/上限は\d+/, "上限は1500"); d.secs[3].items[1].c[1] = "1500"; continue; }
+      const op = (h >>> 4) % 8, texts = sec.items.filter(x => x.t !== "row" && x.t !== "img"), rows = sec.items.filter(x => x.t === "row");
+      if (op === 0 && texts.length) { const it = texts[(h >>> 8) % texts.length]; it.s = /\d+/.test(it.s) ? it.s.replace(/\d+/, m => String(+m + 10 * (1 + (h >>> 12) % 20))) : it.s.replace(/。$/, "(暫定)。"); }
+      else if (op === 1) sec.items.push({ t: sec.items.some(x => x.t === "li") ? "li" : "p", s: SENT_ADD[(h >>> 8) % SENT_ADD.length] });
+      else if (op === 2 && texts.length > 1) sec.items.splice(sec.items.indexOf(texts[(h >>> 8) % texts.length]), 1);
+      else if (op === 3 && rows.length) sec.items.push({ t: "row", c: ["項目" + k, String((h >>> 8) % 100), "追加"] });
+      else if (op === 4 && rows.length > 1) { const rw = rows[1 + (h >>> 8) % (rows.length - 1)]; rw.c[1] = String((h >>> 10) % 500); }
+      else if (op === 5 && texts.length) { texts[(h >>> 8) % texts.length].s = SENT_NEW[(h >>> 8) % SENT_NEW.length]; }
+      else if (op === 6) sec.items.push({ t: "img", f: `screen-v${k}.png` });
+      else { const it = texts[0]; if (it) it.b = !it.b; }   // 書式だけの変更(太字)
+    }
+    let html = "", last1 = null;
+    d.secs.forEach(sec => {
+      if (sec.h1 !== last1) { html += `<h1>${sec.h1}</h1>`; last1 = sec.h1; }
+      if (sec.h2) html += `<h2>${sec.h2}</h2>`;
+      const rows = sec.items.filter(x => x.t === "row"), lis = sec.items.filter(x => x.t === "li");
+      sec.items.forEach(x => {
+        if (x.t === "p") html += `<p>${x.b ? `<strong>${x.s}</strong>` : x.s}</p>`;
+        if (x.t === "img") html += `<p><ac:image><ri:attachment ri:filename="${x.f}" /></ac:image></p>`;
+      });
+      if (lis.length) html += `<ul>${lis.map(x => `<li>${x.s}</li>`).join("")}</ul>`;
+      if (rows.length) html += `<table><tbody>${rows.map((x, i) => `<tr>${x.c.map(c => i ? `<td>${c}</td>` : `<th>${c}</th>`).join("")}</tr>`).join("")}</tbody></table>`;
+    });
+    return html;
+  }
+  window.__fakeBody = bodyOf;
   window.__fakePages = PAGES;
   const byTime = (a, b) => new Date(b.version.when) - new Date(a.version.when);
   PAGES.sort(byTime); COMMENTS.sort(byTime);
@@ -285,6 +339,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
     }
     const read = {};
     PAGES.concat(COMMENTS).forEach(p => { if (rnd() * 100 < cfg.read) read[p.id] = { v: p.version.number, t: NOW }; });
+    // 読んだあとに更新されたページも作る(変更点で「前に読んだ版から」を試すため)
+    PAGES.forEach(p => { if (!read[p.id] && p.version.number > 2 && rnd() < 0.3) read[p.id] = { v: p.version.number - 1 - Math.floor(rnd() * 2), t: NOW - DAY }; });
+    read["200000"] = { v: 4, t: NOW - DAY };   // 見本: v4 まで読んだあと v5 で 999 → 1500
     return { categories: cats, timelines: tls, read, editorHistory: USERS.map(u => ({ username: u.username, displayName: u.displayName })), display: { height: null, width: null } };
   }
   // 既読とグループ設定は本番と同じくブラウザに保存される。保存がまだないときの初期値だけここで渡す
@@ -362,6 +419,17 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
       const limit = +((/[?&]limit=(\d+)/.exec(url) || [0, 50])[1]);
       const res = all.slice(start, start + limit);
       return json({ results: res, start, limit, size: res.length, _links: start + limit < all.length ? { next: "x" } : {} });
+    }
+    // 本文(今の版・古い版)
+    const cm = /\/rest\/api\/content\/(\d+)\?/.exec(url);
+    if (cm && url.includes("body.storage")) {
+      stats.body = (stats.body || 0) + 1;
+      const pg = pageById[cm[1]];
+      if (!pg) return json({ message: "not found" }, 404);
+      const vq = /[?&]version=(\d+)/.exec(url), v = vq ? +vq[1] : pg.version.number;
+      if (v < 1 || v > pg.version.number) return json({ message: "not found" }, 404);
+      const hv = historyOf(pg.id).find(x => x.number === v) || {};
+      return json({ id: pg.id, title: pg.title, body: { storage: { value: bodyOf(pg.id, v), representation: "storage" } }, version: { number: v, when: hv.when, by: hv.by, message: hv.message || "" } });
     }
     if (url.includes("/rest/api/content/search")) {
       stats.search++;
@@ -622,4 +690,4 @@ window.CFR.viewerDoc = function (p) {
     '<div id="header">Confluence(ダミーのヘッダー。小窓では隠れ、「ページ全体」で出ます)</div><div class="wrap"><h1>' + e(p.title) + '</h1><div class="by">最終更新: ' + e(who) + (p.kind === "comment" ? "" : " ・ v" + e(p.version)) + ' ・ ' + e(p.url) + '</div>' + body + '</div>';
 };
 </script>
-<script src="feed-reader.js?v=2.20.0"></script>
+<script src="feed-reader.js?v=2.21.0"></script>
