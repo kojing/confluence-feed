@@ -4467,7 +4467,7 @@
           <div class="chips" role="group" aria-label="更新のカードの変更点">
             ${[[null, "出す(既定)"], [false, "出さない"]].map(([v, l]) => `<button type="button" class="opt" data-act="cd-set" data-v="${v === false ? "off" : ""}" aria-pressed="${(store.state.display.cardDiff === false ? false : null) === v}">${l}</button>`).join("")}
           </div>
-          <span class="help">前に読んだあとで更新されたページのカードに、最初の変更を1件出します(「ほか n 件」で全部)。画面に見えているカードだけ、1ページにつき Confluence へ2〜3回通信します。</span>
+          <span class="help">前に読んだあとで更新されたページのカードに、最初の変更を1件出します(「ほか n 件」で全部)。画面に見えているカードだけ、1ページにつき Confluence へ2回通信します。</span>
         </div>
         <div class="field">
           <span class="lab">ページの開き方</span>
