@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.25.1
+ * Confluence Feed Reader  v2.25.2
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.25.1";
+  CFR.version = "2.25.2";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -2549,7 +2549,8 @@
   /* 次のカテゴリへ(1カテゴリ分スクロール) */
   .cat-next { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); color: var(--text-sub); cursor: pointer; }
   .cat-next svg { width: 11px; height: 11px; margin-left: 1px; }
-  .cat-next:hover { color: #fff; background: var(--accent); border-color: var(--accent); }
+  .cat-next:hover:not(:disabled) { color: #fff; background: var(--accent); border-color: var(--accent); }
+  .cat-next:disabled { opacity: .35; cursor: default; }
   .cat-next:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .cat-cols { display: flex; gap: 14px; flex: 1; min-height: 0; align-items: stretch; }
   .row-head { padding: 14px 18px 2px; }
@@ -3175,10 +3176,27 @@
       }
       renderTabs();
     }
+    // ▶: 列の並びを1グループ(列)ぶん右へ。いま左端にある列の次の列の頭まで動かす
+    function nextColumn() {
+      const strip = rowsEl.querySelector(".strip-cols");
+      if (!strip) return;
+      const max = strip.scrollWidth - strip.clientWidth;
+      const pad = parseInt(getComputedStyle(strip).paddingLeft, 10) || 0;   // 列の頭は左の余白のぶん内側にそろえる
+      const next = Array.from(strip.querySelectorAll(".col")).map(c => c.offsetLeft - pad).find(x => x > strip.scrollLeft + 4);
+      if (next == null || strip.scrollLeft >= max - 1) return;
+      const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      strip.scrollTo({ left: Math.min(max, next), behavior: reduce ? "auto" : "smooth" });
+    }
+    // 右端まで来たら ▶ を押せない表示にする
+    function updateNextButtons(strip) {
+      const atEnd = strip.scrollLeft >= strip.scrollWidth - strip.clientWidth - 1;
+      strip.querySelectorAll(".cat-next").forEach(b => { b.disabled = atEnd; });
+    }
     // 横にスクロールしたら、左端にあるカテゴリのタブを選んだ表示にする(開いているカテゴリを先に取得する)
     function spyStrip() {
       const strip = rowsEl.querySelector(".strip-cols");
       if (!strip) return;
+      updateNextButtons(strip);
       const groups = Array.from(strip.querySelectorAll(".strip-group"));
       if (!groups.length) return;
       const x = strip.scrollLeft + 40;
@@ -3624,8 +3642,6 @@
         if (tabMode()) {
           // 横一列: すべてのカテゴリの列を1本に並べ、カテゴリごとに見出しを付ける(タブはその位置へスクロール)
           currentRow(rows);
-          rowsAll = rows;
-          shownRows = rows.filter(r => r.tls.some(t => !hideEmpty() || !colHidden(t))).map(rowIdOf);   // ▶ で移る先(表示しているカテゴリ)
           const groups = rows.map(renderGroup).join("");
           html = groups ? `<div class="row strip"><div class="cols strip-cols" data-row="__strip__" style="height:${colHeight()}px; --col-w:${colWidth()}px">${groups}</div></div>`
             : `<div class="all-hidden"><b>未読のグループはありません</b></div>`;
@@ -3660,7 +3676,6 @@
     }
 
     // 横一列のときのカテゴリのまとまり(見出しは横にスクロールしても左に残る)
-    let rowsAll = [], shownRows = [];
     function renderGroup(row) {
       const rowId = rowIdOf(row);
       let tls = row.tls;
@@ -3668,11 +3683,8 @@
       if (!tls.length) return "";
       const name = row.cat ? row.cat.name : "未分類";
       const unread = pagesOfRow(tls).filter(p => store.isUnread(p) && matches(p)).length;
-      // 次のカテゴリ(表示しているもの)。最後のカテゴリには ▶ を出さない
-      const nextRow = shownRows.slice(shownRows.indexOf(rowId) + 1)[0];
-      const nextName = nextRow ? (rowsAll.find(r => rowIdOf(r) === nextRow).cat || { name: "未分類" }).name : "";
       return `<section class="strip-group" data-cat="${esc(rowId)}" aria-label="${esc(name)}">
-          <div class="cat-label"><span class="cat-name">${esc(name)}</span><span class="row-meta" data-sum="${esc(rowId)}">${rowSummary(tls)}</span><button type="button" class="mark all" data-act="read-row" data-row="${esc(rowId)}" ${unread ? "" : "disabled"} title="${terms.length ? "このカテゴリの一致したページをすべて既読にする" : "このカテゴリをすべて既読にする"}" aria-label="${esc(name)}をすべて既読にする">${CHECK_SVG}</button>${nextRow ? `<button type="button" class="cat-next" data-act="tab" data-row="${esc(nextRow)}" title="次のカテゴリ「${esc(nextName)}」へ" aria-label="次のカテゴリ「${esc(nextName)}」へ">${NEXT_SVG}</button>` : ""}</div>
+          <div class="cat-label"><span class="cat-name">${esc(name)}</span><span class="row-meta" data-sum="${esc(rowId)}">${rowSummary(tls)}</span><button type="button" class="mark all" data-act="read-row" data-row="${esc(rowId)}" ${unread ? "" : "disabled"} title="${terms.length ? "このカテゴリの一致したページをすべて既読にする" : "このカテゴリをすべて既読にする"}" aria-label="${esc(name)}をすべて既読にする">${CHECK_SVG}</button><button type="button" class="cat-next" data-act="col-next" title="1グループ右へ" aria-label="1グループ右へ">${NEXT_SVG}</button></div>
           <div class="cat-cols">${tls.map(renderCol).join("")}</div>
         </section>`;
     }
@@ -3861,6 +3873,7 @@
           break;
         }
         case "tab": if (!btn.disabled) selectRow(btn.dataset.row); break;
+        case "col-next": nextColumn(); break;
         case "next-tab": {
           const rows = rowsOf(store.state), i = rows.findIndex(r => rowIdOf(r) === activeRow);
           const next = rows.slice(i + 1).concat(rows.slice(0, Math.max(0, i))).find(rowEnabled);
