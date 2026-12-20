@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.25.0
+ * Confluence Feed Reader  v2.25.1
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.25.0";
+  CFR.version = "2.25.1";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -167,6 +167,7 @@
   const COMMENT_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2.25 3.25h11.5v7.5H7.5L4.5 13.5v-2.75H2.25z"/></svg>';
   // チェック(既読)アイコン
   const SEARCH_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="M10.2 10.2l3.3 3.3"/></svg>';
+  const NEXT_SVG = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5.5 3.2v9.6L12.6 8z"/></svg>';
   const CHECK_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>';
 
   const idle = fn => (window.requestIdleCallback ? window.requestIdleCallback(fn, { timeout: 1200 }) : setTimeout(fn, 30));
@@ -2538,12 +2539,18 @@
   .row { padding-top: 4px; }
   /* 横一列: カテゴリのまとまりを並べ、間に区切りを入れる */
   .strip-cols { position: relative; }
-  .cat-group { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 0; scroll-snap-align: start; }
-  .cat-group + .cat-group { padding-left: 14px; border-left: 1px dashed var(--line); }
+  .strip-group { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 0; scroll-snap-align: start; }
+  /* 設定画面のカテゴリ一覧(.cat-group)と名前を分ける。同じ名前だと「2つ目以降は上に余白」が効いて見出しと列が下にずれた */
+  .strip-group + .strip-group { padding-left: 14px; border-left: 1px dashed var(--line); }
   .cat-label { position: sticky; left: 0; z-index: 2; align-self: flex-start; display: flex; align-items: center; gap: 8px; max-width: calc(100cqw - 60px); height: 28px; padding: 0 2px 6px; font-size: 13px; font-weight: 700; color: var(--text); white-space: nowrap; }
   .cat-label .cat-name { overflow: hidden; text-overflow: ellipsis; }
   .cat-label .row-meta { font-weight: 400; }
   .cat-label .mark { width: 24px; height: 24px; }
+  /* 次のカテゴリへ(1カテゴリ分スクロール) */
+  .cat-next { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); color: var(--text-sub); cursor: pointer; }
+  .cat-next svg { width: 11px; height: 11px; margin-left: 1px; }
+  .cat-next:hover { color: #fff; background: var(--accent); border-color: var(--accent); }
+  .cat-next:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .cat-cols { display: flex; gap: 14px; flex: 1; min-height: 0; align-items: stretch; }
   .row-head { padding: 14px 18px 2px; }
   .row-toggle { font-family: var(--display); font-size: 16px; font-weight: var(--w-head); letter-spacing: 0; }
@@ -3160,7 +3167,7 @@
     function selectRow(id) {
       activeRow = id; tabsChosen = true;
       store.focusRow = id;
-      const strip = rowsEl.querySelector(".strip-cols"), g = strip && strip.querySelector(`.cat-group[data-cat="${cssId(id)}"]`);
+      const strip = rowsEl.querySelector(".strip-cols"), g = strip && strip.querySelector(`.strip-group[data-cat="${cssId(id)}"]`);
       if (g) {
         spyLockUntil = Date.now() + 900;   // スクロールの途中でタブの選択が揺れないように
         const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -3172,7 +3179,7 @@
     function spyStrip() {
       const strip = rowsEl.querySelector(".strip-cols");
       if (!strip) return;
-      const groups = Array.from(strip.querySelectorAll(".cat-group"));
+      const groups = Array.from(strip.querySelectorAll(".strip-group"));
       if (!groups.length) return;
       const x = strip.scrollLeft + 40;
       let cur = groups[0];
@@ -3617,6 +3624,8 @@
         if (tabMode()) {
           // 横一列: すべてのカテゴリの列を1本に並べ、カテゴリごとに見出しを付ける(タブはその位置へスクロール)
           currentRow(rows);
+          rowsAll = rows;
+          shownRows = rows.filter(r => r.tls.some(t => !hideEmpty() || !colHidden(t))).map(rowIdOf);   // ▶ で移る先(表示しているカテゴリ)
           const groups = rows.map(renderGroup).join("");
           html = groups ? `<div class="row strip"><div class="cols strip-cols" data-row="__strip__" style="height:${colHeight()}px; --col-w:${colWidth()}px">${groups}</div></div>`
             : `<div class="all-hidden"><b>未読のグループはありません</b></div>`;
@@ -3644,13 +3653,14 @@
       boardEl.querySelectorAll(".cols").forEach(c => { if (rowScroll[c.dataset.row]) c.scrollLeft = rowScroll[c.dataset.row]; });
       // タブで選んだカテゴリへ動いている途中に描き直したら、なめらかなスクロールが止まるので目的の位置に直接置く
       if (tabMode() && Date.now() < spyLockUntil && activeRow) {
-        const strip = rowsEl.querySelector(".strip-cols"), g = strip && strip.querySelector(`.cat-group[data-cat="${cssId(activeRow)}"]`);
+        const strip = rowsEl.querySelector(".strip-cols"), g = strip && strip.querySelector(`.strip-group[data-cat="${cssId(activeRow)}"]`);
         if (g) strip.scrollLeft = g.offsetLeft;
       }
       if (tabMode()) spyStrip();
     }
 
     // 横一列のときのカテゴリのまとまり(見出しは横にスクロールしても左に残る)
+    let rowsAll = [], shownRows = [];
     function renderGroup(row) {
       const rowId = rowIdOf(row);
       let tls = row.tls;
@@ -3658,8 +3668,11 @@
       if (!tls.length) return "";
       const name = row.cat ? row.cat.name : "未分類";
       const unread = pagesOfRow(tls).filter(p => store.isUnread(p) && matches(p)).length;
-      return `<section class="cat-group" data-cat="${esc(rowId)}" aria-label="${esc(name)}">
-          <div class="cat-label"><span class="cat-name">${esc(name)}</span><span class="row-meta" data-sum="${esc(rowId)}">${rowSummary(tls)}</span><button type="button" class="mark all" data-act="read-row" data-row="${esc(rowId)}" ${unread ? "" : "disabled"} title="${terms.length ? "このカテゴリの一致したページをすべて既読にする" : "このカテゴリをすべて既読にする"}" aria-label="${esc(name)}をすべて既読にする">${CHECK_SVG}</button></div>
+      // 次のカテゴリ(表示しているもの)。最後のカテゴリには ▶ を出さない
+      const nextRow = shownRows.slice(shownRows.indexOf(rowId) + 1)[0];
+      const nextName = nextRow ? (rowsAll.find(r => rowIdOf(r) === nextRow).cat || { name: "未分類" }).name : "";
+      return `<section class="strip-group" data-cat="${esc(rowId)}" aria-label="${esc(name)}">
+          <div class="cat-label"><span class="cat-name">${esc(name)}</span><span class="row-meta" data-sum="${esc(rowId)}">${rowSummary(tls)}</span><button type="button" class="mark all" data-act="read-row" data-row="${esc(rowId)}" ${unread ? "" : "disabled"} title="${terms.length ? "このカテゴリの一致したページをすべて既読にする" : "このカテゴリをすべて既読にする"}" aria-label="${esc(name)}をすべて既読にする">${CHECK_SVG}</button>${nextRow ? `<button type="button" class="cat-next" data-act="tab" data-row="${esc(nextRow)}" title="次のカテゴリ「${esc(nextName)}」へ" aria-label="次のカテゴリ「${esc(nextName)}」へ">${NEXT_SVG}</button>` : ""}</div>
           <div class="cat-cols">${tls.map(renderCol).join("")}</div>
         </section>`;
     }
@@ -3879,36 +3892,22 @@
     // ・列の中身はスクロールできる範囲だけ動き、端に着いてもページへは伝えない
     // ・列の見出しや操作部分の上でホイールを回したときも、列の中身をスクロールする
     // ページのスクロールは、列の外(カテゴリの見出しや列の間など)にカーソルがあるときと、列の中身がスクロールしないとき
-    // 縦ホイールで列の並びを左右に動かす(マウスでも横に移動できるように)。カードの上で列が縦に動くときは列を優先する
-    function wheelSideways(e, cols) {
-      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * cols.clientWidth : e.deltaY;
-      const max = cols.scrollWidth - cols.clientWidth;
-      if (max <= 0 || (dy > 0 && cols.scrollLeft >= max - 1) || (dy < 0 && cols.scrollLeft <= 0)) return false;   // 端ではページへ
-      e.preventDefault();
-      // 列の頭に吸い付く設定(scroll-snap)があると、ホイール1目盛り分の小さな移動が元の列に引き戻される。
-      // 回している間は吸い付きを止め、止まってから戻す(最後に近い列の頭へ吸い付く)
-      cols.style.scrollSnapType = "none";
-      clearTimeout(cols._snapTimer);
-      cols._snapTimer = setTimeout(() => { cols.style.scrollSnapType = ""; }, 300);
-      cols.scrollLeft = Math.max(0, Math.min(max, cols.scrollLeft + dy));
-      return true;
-    }
     boardEl.addEventListener("wheel", e => {
-      if (e.ctrlKey) return;                                             // 拡大縮小はそのまま
+      const col = e.target.closest && e.target.closest(".col");
+      if (!col || e.ctrlKey) return;                                   // 列の外・拡大縮小はそのまま
       // 横スクロール(トラックパッドの横移動・Shift+ホイール)は、列の上でも大カテゴリの行を横に動かす
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey) return;
-      const cols = e.target.closest && e.target.closest(".cols");
-      const col = e.target.closest && e.target.closest(".col");
-      if (!col) { if (cols) wheelSideways(e, cols); return; }           // 列のすき間・カテゴリの見出し: 左右へ
       const body = col.querySelector(".col-body");
-      // 列の見出しの上、または中身がスクロールしない列(カードが少ない・「未読はありません」等)の上は、左右へ動かす
+      // 列の中身がスクロールしない(カードが少ない・「未読はありません」等の表示だけ)ときは、列の上でもページをスクロールする
       // 判定はホイールを回した時点の列の状態で行う
-      if (!body || body.scrollHeight <= body.clientHeight + 1 || !body.contains(e.target)) { if (cols) wheelSideways(e, cols); return; }
+      if (!body || body.scrollHeight <= body.clientHeight + 1) return;
       const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * body.clientHeight : e.deltaY;
       const canDown = body.scrollTop + body.clientHeight < body.scrollHeight - 1;
       const canUp = body.scrollTop > 0;
-      if ((dy > 0 && canDown) || (dy < 0 && canUp)) return;            // 列の中身の通常スクロール
-      e.preventDefault();                                              // 列の端: ページへも横へも伝えない(読んでいる途中に飛ばないように)
+      const inBody = body.contains(e.target);
+      if (inBody && ((dy > 0 && canDown) || (dy < 0 && canUp))) return; // 列の中身の通常スクロール
+      e.preventDefault();                                              // ページへは伝えない
+      if (!inBody && ((dy > 0 && canDown) || (dy < 0 && canUp))) body.scrollTop += dy;
     }, { passive: false });
 
     // 検索: 入力のたびに列の中身だけ差し替える(列やスクロール位置はそのまま)
