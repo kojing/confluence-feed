@@ -1,5 +1,5 @@
 /*!
- * Confluence Feed Reader  v2.24.3
+ * Confluence Feed Reader  v2.25.0
  * ※ 構成・保存・同期の最新の説明はリポジトリの CLAUDE.md を見ること(このコメントには古い記述が残っている)
  * --------------------------------------------------------------------------
  * TweetDeck 型のマルチタイムライン更新リーダー(Confluence Server / Data Center 向け)
@@ -81,7 +81,7 @@
 
   const CFR = window.CFR = window.CFR || {};
   CFR.__loaded = true;
-  CFR.version = "2.24.3";
+  CFR.version = "2.25.0";
 
   const DEFAULTS = { days: 30, limit: 50, max: 500, concurrency: 3, height: 640, pruneDays: 120 };
 
@@ -3879,22 +3879,36 @@
     // ・列の中身はスクロールできる範囲だけ動き、端に着いてもページへは伝えない
     // ・列の見出しや操作部分の上でホイールを回したときも、列の中身をスクロールする
     // ページのスクロールは、列の外(カテゴリの見出しや列の間など)にカーソルがあるときと、列の中身がスクロールしないとき
+    // 縦ホイールで列の並びを左右に動かす(マウスでも横に移動できるように)。カードの上で列が縦に動くときは列を優先する
+    function wheelSideways(e, cols) {
+      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * cols.clientWidth : e.deltaY;
+      const max = cols.scrollWidth - cols.clientWidth;
+      if (max <= 0 || (dy > 0 && cols.scrollLeft >= max - 1) || (dy < 0 && cols.scrollLeft <= 0)) return false;   // 端ではページへ
+      e.preventDefault();
+      // 列の頭に吸い付く設定(scroll-snap)があると、ホイール1目盛り分の小さな移動が元の列に引き戻される。
+      // 回している間は吸い付きを止め、止まってから戻す(最後に近い列の頭へ吸い付く)
+      cols.style.scrollSnapType = "none";
+      clearTimeout(cols._snapTimer);
+      cols._snapTimer = setTimeout(() => { cols.style.scrollSnapType = ""; }, 300);
+      cols.scrollLeft = Math.max(0, Math.min(max, cols.scrollLeft + dy));
+      return true;
+    }
     boardEl.addEventListener("wheel", e => {
-      const col = e.target.closest && e.target.closest(".col");
-      if (!col || e.ctrlKey) return;                                   // 列の外・拡大縮小はそのまま
+      if (e.ctrlKey) return;                                             // 拡大縮小はそのまま
       // 横スクロール(トラックパッドの横移動・Shift+ホイール)は、列の上でも大カテゴリの行を横に動かす
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey) return;
+      const cols = e.target.closest && e.target.closest(".cols");
+      const col = e.target.closest && e.target.closest(".col");
+      if (!col) { if (cols) wheelSideways(e, cols); return; }           // 列のすき間・カテゴリの見出し: 左右へ
       const body = col.querySelector(".col-body");
-      // 列の中身がスクロールしない(カードが少ない・「未読はありません」等の表示だけ)ときは、列の上でもページをスクロールする
+      // 列の見出しの上、または中身がスクロールしない列(カードが少ない・「未読はありません」等)の上は、左右へ動かす
       // 判定はホイールを回した時点の列の状態で行う
-      if (!body || body.scrollHeight <= body.clientHeight + 1) return;
+      if (!body || body.scrollHeight <= body.clientHeight + 1 || !body.contains(e.target)) { if (cols) wheelSideways(e, cols); return; }
       const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * body.clientHeight : e.deltaY;
       const canDown = body.scrollTop + body.clientHeight < body.scrollHeight - 1;
       const canUp = body.scrollTop > 0;
-      const inBody = body.contains(e.target);
-      if (inBody && ((dy > 0 && canDown) || (dy < 0 && canUp))) return; // 列の中身の通常スクロール
-      e.preventDefault();                                              // ページへは伝えない
-      if (!inBody && ((dy > 0 && canDown) || (dy < 0 && canUp))) body.scrollTop += dy;
+      if ((dy > 0 && canDown) || (dy < 0 && canUp)) return;            // 列の中身の通常スクロール
+      e.preventDefault();                                              // 列の端: ページへも横へも伝えない(読んでいる途中に飛ばないように)
     }, { passive: false });
 
     // 検索: 入力のたびに列の中身だけ差し替える(列やスクロール位置はそのまま)
